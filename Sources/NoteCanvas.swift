@@ -99,6 +99,7 @@ struct NoteCanvas: UIViewRepresentable {
                 grabbed = text(at: CGPoint(x: point.x - distance.x, y: point.y - distance.y))
                 parent.selected = grabbed?.formula.id
             }
+            NSLog("TRACE panned %@", "\(pan.state.rawValue) at \(pan.location(in: layer)) moved \(distance) grabbed \(String(describing: grabbed.map { ($0.resizing, $0.formula.fontSize, $0.formula.layout!.fontSize) }))")
             guard let grabbed, let size = grabbed.formula.layout?.frame.size else { return }
             var formula = grabbed.formula
             if grabbed.resizing {
@@ -153,6 +154,7 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            NSLog("TRACE scroll began")
             parent.selected = nil
         }
 
