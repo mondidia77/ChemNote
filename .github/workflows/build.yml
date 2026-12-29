@@ -17,7 +17,10 @@ jobs:
       - name: Test on an iPad simulator
         run: |
           device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPad"))] | last | .udid')
-          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -resultBundlePath build/test.xcresult
+          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -resultBundlePath build/test.xcresult || FAILED=1
+          xcrun simctl boot "$device" || true
+          xcrun simctl spawn "$device" log show --last 4m --style compact --predicate 'process == "ChemNote" AND eventMessage CONTAINS "TRACE"'
+          [ -z "$FAILED" ]
       - name: Export the test screenshots
         if: always()
         run: xcrun xcresulttool export attachments --path build/test.xcresult --output-path build/screenshots

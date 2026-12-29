@@ -95,6 +95,7 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         @objc private func tapped() {
+            NSLog("TRACE " + "tapped" + " selected \(parent.selected != nil)")
             let id = text(at: tap.location(in: layer))?.formula.id
             parent.selected = id == parent.selected ? nil : id
         }
@@ -102,6 +103,7 @@ struct NoteCanvas: UIViewRepresentable {
         @objc private func panned() {
             let distance = pan.translation(in: layer)
             if pan.state == .began { parent.selected = grabbed?.formula.id }
+            if pan.state != .changed { NSLog("TRACE panned \(pan.state.rawValue) grabbed \(String(describing: grabbed?.resizing)) selected \(parent.selected != nil)") }
             guard let grabbed, let size = grabbed.formula.layout?.frame.size else { return }
             var formula = grabbed.formula
             if grabbed.resizing {
@@ -156,10 +158,12 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            NSLog("TRACE " + "scroll began" + " selected \(parent.selected != nil)")
             parent.selected = nil
         }
 
         func canvasViewDidBeginUsingTool(_ canvas: PKCanvasView) {
+            NSLog("TRACE " + "tool began" + " selected \(parent.selected != nil)")
             parent.selected = nil
             // Brings the tool picker back after a text field took the focus.
             canvas.becomeFirstResponder()
