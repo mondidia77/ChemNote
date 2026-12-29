@@ -99,7 +99,7 @@ final class TouchTests: XCTestCase {
         func percent() -> Int { Int((page.value as? String ?? "").dropLast()) ?? 0 }
         let fitted = percent()
         XCTAssertGreaterThan(fitted, 0)
-        page.pinch(withScale: 2, velocity: 2)
+        page.pinch(withScale: 2, velocity: 0.7)
         sleep(2)
         shoot("c pinched")
         XCTAssertGreaterThan(percent(), fitted + 20)
