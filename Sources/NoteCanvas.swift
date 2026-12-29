@@ -117,6 +117,7 @@ struct NoteCanvas: UIViewRepresentable {
             background?.transform = CGAffineTransform(scaleX: scale, y: scale)
             layer.transform = CGAffineTransform(scaleX: scale, y: scale)
             scrollView.accessibilityValue = "\(Int((scale * 100).rounded()))%"
+            NSLog("TRACE zoom \(scale) zooming \(scrollView.isZooming) size \(scrollView.contentSize)")
             scrollView.contentSize = CGSize(width: parent.pageSize.width * scale, height: parent.pageSize.height * scale)
         }
 
@@ -214,6 +215,8 @@ struct NoteCanvas: UIViewRepresentable {
             parent.drawing = canvas.drawing
         }
 
+        func scrollViewWillBeginZooming(_ s: UIScrollView, with view: UIView?) { NSLog("TRACE begin zoom \(String(describing: s.pinchGestureRecognizer))") }
+        func scrollViewDidEndZooming(_ s: UIScrollView, with view: UIView?, atScale scale: CGFloat) { NSLog("TRACE end zoom \(scale) min \(s.minimumZoomScale) max \(s.maximumZoomScale)") }
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             parent.selected = nil
         }
