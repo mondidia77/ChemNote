@@ -93,7 +93,14 @@ struct NoteCanvas: UIViewRepresentable {
         @objc func any(_ g: UIGestureRecognizer) { trace("fired \(brief(g))") }
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             trace("receive \(brief(gesture)) at \(touch.location(in: gesture.view)) type \(touch.type.rawValue) hit \(text(at: touch.location(in: gesture.view)) != nil) policy \((gesture.view as! PKCanvasView).drawingPolicy.rawValue)")
-            if text(at: touch.location(in: gesture.view)) != nil { return true }
+            if text(at: touch.location(in: gesture.view)) != nil {
+                // Drops this touch from drawing. Later touches draw again.
+                if let drawing = (gesture.view as? PKCanvasView)?.drawingGestureRecognizer, drawing.isEnabled {
+                    drawing.isEnabled = false
+                    DispatchQueue.main.async { drawing.isEnabled = true }
+                }
+                return true
+            }
             // A tap beside the selected text deselects it.
             return gesture === tap && parent.selected != nil
         }
