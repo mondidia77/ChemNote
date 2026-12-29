@@ -3,36 +3,74 @@ import PencilKit
 
 /// Lets the editor read the scroll position of the live canvas.
 final class CanvasRef {
-    weak var view: PKCanvasView?
+    weak var view: PageCanvas?
+}
+
+/// A canvas that can be zoomed out until the page fits its width.
+final class PageCanvas: PKCanvasView {
+    var pageSize = notePageSize
+    /// Whether a note opens with its full width visible instead of at 100%.
+    var opensFitted = false
+    private var fit: CGFloat?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let newFit = min(bounds.width / pageSize.width, 1)
+        guard newFit > 0, newFit != fit else { return }
+        let isFirst = fit == nil
+        // Stays fitted when the sidebar or the orientation changes the width.
+        let wasFitted = fit.map { abs(zoomScale - $0) < 0.001 } ?? opensFitted
+        fit = newFit
+        minimumZoomScale = newFit
+        maximumZoomScale = 5
+        if wasFitted || zoomScale < newFit { zoomScale = newFit }
+        if isFirst { contentOffset = .zero }
+    }
+
+    func zoom(to scale: CGFloat) {
+        setZoomScale(min(max(scale, minimumZoomScale), maximumZoomScale), animated: true)
+    }
 }
 
 struct NoteCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
     @Binding var formulas: [Formula]
     @Binding var selected: UUID?
+    let pageSize: CGSize
+    let pdf: URL?
+    let tools: ToolSettings
+    let fingerDraws: Bool
     let ref: CanvasRef
 
-    func makeUIView(context: Context) -> PKCanvasView {
-        let canvas = PKCanvasView()
+    func makeUIView(context: Context) -> PageCanvas {
+        let canvas = PageCanvas()
+        canvas.pageSize = pageSize
         canvas.drawing = drawing
         canvas.delegate = context.coordinator
         canvas.backgroundColor = .white
         canvas.overrideUserInterfaceStyle = .light
-        canvas.contentSize = notePageSize
+        canvas.contentSize = pageSize
         canvas.accessibilityIdentifier = "page"
         ref.view = canvas
+        if let pdf, let pages = PDFPages(url: pdf) {
+            canvas.opensFitted = true
+            // The ink is drawn above the PDF, so the canvas itself must be transparent.
+            canvas.isOpaque = false
+            canvas.backgroundColor = .clear
+            context.coordinator.addBackground(PDFBackground(pages: pages), to: canvas)
+        }
         context.coordinator.addTextLayer(to: canvas)
-
-        let picker = context.coordinator.picker
-        picker.addObserver(canvas)
-        picker.setVisible(true, forFirstResponder: canvas)
-        // The canvas can only become first responder once it is in a window.
-        DispatchQueue.main.async { canvas.becomeFirstResponder() }
         return canvas
     }
 
-    func updateUIView(_ canvas: PKCanvasView, context: Context) {
+    func updateUIView(_ canvas: PageCanvas, context: Context) {
         context.coordinator.parent = self
+        canvas.drawingPolicy = fingerDraws ? .anyInput : .pencilOnly
+        // Setting the tool again would interrupt a stroke in progress.
+        if context.coordinator.shownTools != tools {
+            context.coordinator.shownTools = tools
+            canvas.tool = tools.tool
+        }
         context.coordinator.showTexts()
     }
 
@@ -43,12 +81,10 @@ struct NoteCanvas: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
         var parent: NoteCanvas
-        // The standard tools, with an eraser that starts out removing whole strokes.
-        let picker = PKToolPicker(toolItems: PKToolPicker.defaultToolItems.map { item -> PKToolPickerItem in
-            item is PKToolPickerEraserItem ? PKToolPickerEraserItem(type: .vector) : item
-        })
+        var shownTools: ToolSettings?
+        private var background: PDFBackground?
         private var labels: [UUID: UILabel] = [:]
-        private let layer = TextLayer(frame: CGRect(origin: .zero, size: notePageSize))
+        private let layer: TextLayer
         private let outline = SelectionOutline()
         private let tap = UITapGestureRecognizer()
         private let pan = UIPanGestureRecognizer()
@@ -60,6 +96,27 @@ struct NoteCanvas: UIViewRepresentable {
 
         init(parent: NoteCanvas) {
             self.parent = parent
+            layer = TextLayer(frame: CGRect(origin: .zero, size: parent.pageSize))
+        }
+
+        func addBackground(_ view: PDFBackground, to canvas: PKCanvasView) {
+            pinToOrigin(view)
+            background = view
+            canvas.insertSubview(view, at: 0)
+        }
+
+        /// Scaling then keeps the top left corner in place.
+        private func pinToOrigin(_ view: UIView) {
+            view.layer.anchorPoint = .zero
+            view.layer.position = .zero
+        }
+
+        /// The canvas only zooms the ink. The PDF and the texts have to follow.
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            let scale = scrollView.zoomScale
+            background?.transform = CGAffineTransform(scaleX: scale, y: scale)
+            layer.transform = CGAffineTransform(scaleX: scale, y: scale)
+            scrollView.contentSize = CGSize(width: parent.pageSize.width * scale, height: parent.pageSize.height * scale)
         }
 
         /// The texts live in a layer above the ink that only takes touches on a text, so
@@ -72,6 +129,7 @@ struct NoteCanvas: UIViewRepresentable {
             pan.delegate = self
             layer.addGestureRecognizer(tap)
             layer.addGestureRecognizer(pan)
+            pinToOrigin(layer)
             canvas.addSubview(layer)
             canvas.panGestureRecognizer.require(toFail: pan)
         }
@@ -88,7 +146,7 @@ struct NoteCanvas: UIViewRepresentable {
             let placed = parent.formulas.filter { $0.ink != nil }
             if let formula = placed.first(where: { $0.id == parent.selected }), let frame = formula.layout?.frame {
                 let corner = SelectionOutline.frame(around: frame)
-                if hypot(point.x - corner.maxX, point.y - corner.maxY) <= 22 { return (formula, true) }
+                if hypot(point.x - corner.maxX, point.y - corner.maxY) <= 22 / layer.transform.a { return (formula, true) }
             }
             let hit = placed.last { $0.layout?.frame.insetBy(dx: -6, dy: -6).contains(point) == true }
             return hit.map { ($0, false) }
@@ -107,7 +165,7 @@ struct NoteCanvas: UIViewRepresentable {
             if grabbed.resizing {
                 formula.scaleText(by: max(1 + (distance.x + distance.y) / (size.width + size.height), 0.1))
             } else {
-                formula.moveText(by: CGSize(width: distance.x, height: distance.y))
+                formula.moveText(by: CGSize(width: distance.x, height: distance.y), on: parent.pageSize)
             }
             switch pan.state {
             case .began, .changed:
@@ -161,7 +219,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         func canvasViewDidBeginUsingTool(_ canvas: PKCanvasView) {
             parent.selected = nil
-            // Brings the tool picker back after a text field took the focus.
+            // Closes the keyboard when a text field had the focus.
             canvas.becomeFirstResponder()
         }
     }

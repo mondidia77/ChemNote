@@ -14,6 +14,10 @@ struct NoteList: View {
     @State private var store = NoteStore()
     @State private var selection: UUID?
     @State private var deleting: Note?
+    @State private var renaming: Note?
+    @State private var newTitle = ""
+    @State private var importing = false
+    @State private var showingSettings = false
 
     var body: some View {
         NavigationSplitView {
@@ -24,15 +28,33 @@ struct NoteList: View {
                         .swipeActions {
                             Button("삭제") { deleting = note }
                                 .tint(.red)
+                            Button("이름 변경") { rename(note) }
+                        }
+                        .contextMenu {
+                            Button("이름 변경", systemImage: "pencil") { rename(note) }
+                            Button("삭제", systemImage: "trash", role: .destructive) { deleting = note }
                         }
                 }
             }
             .navigationTitle("노트")
             .toolbar {
-                Button("새 노트", systemImage: "square.and.pencil") {
-                    selection = store.add()
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("설정", systemImage: "gearshape") { showingSettings = true }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("PDF 불러오기", systemImage: "doc.badge.plus") { importing = true }
+                    Button("새 노트", systemImage: "square.and.pencil") { selection = store.add() }
                 }
             }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
+                switch result {
+                case .success(let file):
+                    if let id = store.importPDF(file) { selection = id }
+                case .failure(let failure):
+                    store.error = failure.localizedDescription
+                }
+            }
+            .sheet(isPresented: $showingSettings) { SettingsView() }
         } detail: {
             if let note = store.notes.first(where: { $0.id == selection }) {
                 NoteEditor(note: store.binding(for: note))
@@ -47,9 +69,19 @@ struct NoteList: View {
         } message: { _ in
             Text("삭제한 노트는 되돌릴 수 없습니다.")
         }
+        .alert("이름 변경", isPresented: .isPresent($renaming), presenting: renaming) { note in
+            TextField("이름", text: $newTitle)
+            Button("저장") { store.binding(for: note).wrappedValue.title = newTitle }
+            Button("취소", role: .cancel) {}
+        }
         .alert("파일 오류", isPresented: .isPresent($store.error), presenting: store.error) { _ in
             Button("확인") {}
         } message: { Text($0) }
+    }
+
+    private func rename(_ note: Note) {
+        newTitle = note.title
+        renaming = note
     }
 }
 

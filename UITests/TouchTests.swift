@@ -59,4 +59,67 @@ final class TouchTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
     }
+
+    func testPDFZoomToolsRenameAndSettings() throws {
+        continueAfterFailure = false
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 500)).pdfData { context in
+            for page in 1...2 {
+                context.beginPage()
+                UIColor.red.setStroke()
+                UIBezierPath(rect: CGRect(x: 100, y: 100, width: 200, height: 100)).stroke()
+                ("Page \(page)" as NSString).draw(at: CGPoint(x: 110, y: 110), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
+            }
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_PDF"] = pdf.base64EncodedString()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        func shoot(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        app.staticTexts["Sample"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        // Underlines the top edge of the red box, which must stay under the ink when zooming.
+        let scale = page.frame.width / 700
+        point(100 * scale, 100 * scale).press(forDuration: 0.05, thenDragTo: point(300 * scale, 100 * scale))
+        sleep(1)
+        shoot("a PDF with ink")
+
+        app.buttons["형광펜"].tap()
+        app.buttons["굵게"].tap()
+        point(110 * scale, 135 * scale).press(forDuration: 0.05, thenDragTo: point(260 * scale, 135 * scale))
+        shoot("b highlighter")
+        page.pinch(withScale: 2, velocity: 2)
+        sleep(2)
+        shoot("c pinched")
+        app.buttons["확대/축소"].firstMatch.tap()
+        app.buttons["너비에 맞추기"].tap()
+        sleep(1)
+        app.buttons["지우개"].tap()
+        point(200 * scale, 60 * scale).press(forDuration: 0.05, thenDragTo: point(200 * scale, 120 * scale))
+        shoot("d fitted, pen line erased")
+        app.buttons["실행 취소"].tap()
+        sleep(1)
+        shoot("e erasing undone")
+
+        app.staticTexts["Sample"].firstMatch.press(forDuration: 1.2)
+        app.buttons["이름 변경"].firstMatch.tap()
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText(" 2")
+        app.alerts.buttons["저장"].tap()
+        XCTAssertTrue(app.staticTexts["Sample 2"].waitForExistence(timeout: 5))
+
+        app.buttons["설정"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["인식 서비스"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        shoot("f settings")
+    }
 }

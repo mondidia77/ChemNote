@@ -1,7 +1,7 @@
 import SwiftUI
 import PencilKit
 
-/// The result of one conversion, one line per formula.
+/// The result of one conversion, one line of text per handwritten line.
 struct Formula: Codable, Identifiable {
     var id = UUID()
     var text: String
@@ -40,12 +40,12 @@ struct Formula: Codable, Identifiable {
         return (CGRect(origin: corner, size: fitted), size)
     }
 
-    mutating func moveText(by distance: CGSize) {
+    mutating func moveText(by distance: CGSize, on page: CGSize) {
         guard let frame = layout?.frame else { return }
         // Keeps a corner of the text on the page, so it can always be grabbed again.
         origin = CGPoint(
-            x: min(max(frame.minX + distance.width, 0), notePageSize.width - 40),
-            y: min(max(frame.minY + distance.height, 0), notePageSize.height - 40)
+            x: min(max(frame.minX + distance.width, 0), page.width - 40),
+            y: min(max(frame.minY + distance.height, 0), page.height - 40)
         )
     }
 
@@ -66,6 +66,12 @@ struct Note: Codable, Identifiable {
     var title = "새 노트"
     var drawing = PKDrawing()
     var formulas: [Formula] = []
+    /// Size of the imported PDF behind the page, or nil for a blank note.
+    var pdfSize: CGSize?
+
+    var size: CGSize { pdfSize ?? notePageSize }
+    /// Kept outside the JSON file, which is rewritten after every stroke.
+    var pdfURL: URL { .documentsDirectory.appending(path: "\(id.uuidString).pdf") }
 
     /// Swaps the handwriting for the text. The strokes are kept so they can be restored.
     mutating func placeText(_ id: UUID) {
@@ -103,6 +109,12 @@ final class NoteStore {
             notes = [note]
             return
         }
+        if let pdf = ProcessInfo.processInfo.environment["NOTE_PDF"].flatMap({ Data(base64Encoded: $0) }) {
+            let file = URL.temporaryDirectory.appending(path: "Sample.pdf")
+            try? pdf.write(to: file)
+            _ = importPDF(file)
+            return
+        }
         #endif
         let files = (try? FileManager.default.contentsOfDirectory(
             at: .documentsDirectory, includingPropertiesForKeys: nil)) ?? []
@@ -124,9 +136,33 @@ final class NoteStore {
         return note.id
     }
 
+    /// Makes a new note with the PDF as its background. Returns nil and sets `error` when it cannot be read.
+    func importPDF(_ file: URL) -> UUID? {
+        // Files picked outside the app can only be read between these calls.
+        let isScoped = file.startAccessingSecurityScopedResource()
+        defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
+        var note = Note(title: file.deletingPathExtension().lastPathComponent)
+        do {
+            try FileManager.default.copyItem(at: file, to: note.pdfURL)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+        guard let pages = PDFPages(url: note.pdfURL) else {
+            try? FileManager.default.removeItem(at: note.pdfURL)
+            error = "PDF를 열 수 없습니다. 파일이 손상되었거나 암호가 걸려 있습니다."
+            return nil
+        }
+        note.pdfSize = pages.size
+        notes.insert(note, at: 0)
+        save(note)
+        return note.id
+    }
+
     func delete(_ note: Note) {
         do {
             try FileManager.default.removeItem(at: url(note))
+            if note.pdfSize != nil { try? FileManager.default.removeItem(at: note.pdfURL) }
             notes.removeAll { $0.id == note.id }
         } catch {
             self.error = error.localizedDescription

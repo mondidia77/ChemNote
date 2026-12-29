@@ -6,16 +6,16 @@ import XCTest
 @MainActor
 final class ChemNoteTests: XCTestCase {
     func testReadsTheAnswerOfEveryProvider() throws {
-        let claude = #"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"{\"formulas\":[\"H₂SO₄\"]}"}]}"#
-        let gemini = #"{"status":"completed","steps":[{"type":"thought","signature":"x"},{"type":"model_output","content":[{"type":"text","text":"{\"formulas\":[\"H₂SO₄\"]}"}]}]}"#
-        let openAI = #"{"status":"completed","output":[{"type":"reasoning","summary":[]},{"type":"message","content":[{"type":"output_text","text":"{\"formulas\":[\"H₂SO₄\"]}"}]}]}"#
-        XCTAssertEqual(try parseFormulas(Data(claude.utf8), from: .claude), ["H₂SO₄"])
-        XCTAssertEqual(try parseFormulas(Data(gemini.utf8), from: .gemini), ["H₂SO₄"])
-        XCTAssertEqual(try parseFormulas(Data(openAI.utf8), from: .openAI), ["H₂SO₄"])
+        let claude = #"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}"#
+        let gemini = #"{"status":"completed","steps":[{"type":"thought","signature":"x"},{"type":"model_output","content":[{"type":"text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}]}"#
+        let openAI = #"{"status":"completed","output":[{"type":"reasoning","summary":[]},{"type":"message","content":[{"type":"output_text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}]}"#
+        XCTAssertEqual(try parseLines(Data(claude.utf8), from: .claude), ["H₂SO₄"])
+        XCTAssertEqual(try parseLines(Data(gemini.utf8), from: .gemini), ["H₂SO₄"])
+        XCTAssertEqual(try parseLines(Data(openAI.utf8), from: .openAI), ["H₂SO₄"])
     }
 
     func testReportsRefusalsAndServerErrors() {
-        XCTAssertThrowsError(try parseFormulas(Data(#"{"stop_reason":"refusal","content":[]}"#.utf8), from: .claude))
+        XCTAssertThrowsError(try parseLines(Data(#"{"stop_reason":"refusal","content":[]}"#.utf8), from: .claude))
         XCTAssertEqual(serverMessage(Data(#"{"error":{"message":"bad key"}}"#.utf8)), "bad key")
         XCTAssertEqual(serverMessage(Data(#"[{"error":{"code":400,"message":"bad key"}}]"#.utf8)), "bad key")
     }
@@ -29,7 +29,7 @@ final class ChemNoteTests: XCTestCase {
 
         let before = try XCTUnwrap(note.formulas[0].layout)
         note.formulas[0].scaleText(by: 2)
-        note.formulas[0].moveText(by: CGSize(width: 30, height: -9999))
+        note.formulas[0].moveText(by: CGSize(width: 30, height: -9999), on: note.size)
         let after = try XCTUnwrap(note.formulas[0].layout)
         XCTAssertEqual(after.fontSize, before.fontSize * 2, accuracy: 0.01)
         XCTAssertEqual(after.frame.origin, CGPoint(x: 30, y: 0))
@@ -70,6 +70,41 @@ final class ChemNoteTests: XCTestCase {
         let canvas = try XCTUnwrap(waitFor { self.find(PKCanvasView.self, in: window) })
         XCTAssertEqual(canvas.drawing.strokes.count, 1)
         XCTAssertNotNil(waitFor { self.find(TextLayer.self, in: canvas)?.subviews.first { ($0 as? UILabel)?.text == "H₂O" } })
+    }
+
+    func testImportsAPDFAndDeletesItWithItsNote() throws {
+        let file = URL.temporaryDirectory.appending(path: "Two pages.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: file) {
+            $0.beginPage()
+            $0.beginPage()
+        }
+        let store = NoteStore()
+        let id = try XCTUnwrap(store.importPDF(file))
+        let note = try XCTUnwrap(NoteStore().notes.first { $0.id == id })
+        XCTAssertEqual(note.title, "Two pages")
+        XCTAssertEqual(note.size, CGSize(width: 1400, height: 4016))
+        store.delete(note)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.pdfURL.path))
+
+        try Data("not a PDF".utf8).write(to: file)
+        XCTAssertNil(store.importPDF(file))
+        XCTAssertNotNil(store.error)
+    }
+
+    func testEveryToolCanBeBuiltAndIsRemembered() throws {
+        var settings = ToolSettings()
+        for kind in ToolSettings.Kind.allCases {
+            settings.kind = kind
+            for width in 0..<3 {
+                settings.width = width
+                _ = settings.tool
+            }
+        }
+        settings.kind = .highlighter
+        settings.color = Color(hex: 0x12AB9F).hex
+        XCTAssertEqual(settings.color, 0x12AB9F)
+        XCTAssertEqual(settings.penColor, 0)
+        XCTAssertEqual(try JSONDecoder().decode(ToolSettings.self, from: JSONEncoder().encode(settings)), settings)
     }
 
     /// One stroke inside the converted area and one outside it.

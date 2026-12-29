@@ -4,19 +4,30 @@ import PencilKit
 struct NoteEditor: View {
     @Binding var note: Note
     @AppStorage("provider") private var provider = Provider.claude
+    @AppStorage("fingerDraws") private var fingerDraws = !UIPencilInteraction.prefersPencilOnlyDrawing
+    @Environment(\.preferredPencilDoubleTapAction) private var doubleTapAction
+    @State private var tools = ToolSettings.load()
+    /// The tool to return to when the Pencil is double-tapped while erasing.
+    @State private var toolBeforeEraser = ToolSettings.Kind.pen
     @State private var ref = CanvasRef()
     @State private var selecting = false
     @State private var selected: UUID?
     @State private var pickingFont: Formula?
     @State private var box: CGRect?
     @State private var busy = false
-    @State private var editingKey = false
+    @State private var showingSettings = false
     @State private var error: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            NoteCanvas(drawing: $note.drawing, formulas: $note.formulas, selected: $selected, ref: ref)
-                .overlay { if selecting { selectionLayer } }
+            ToolBar(settings: $tools, ref: ref)
+            NoteCanvas(
+                drawing: $note.drawing, formulas: $note.formulas, selected: $selected,
+                pageSize: note.size, pdf: note.pdfSize == nil ? nil : note.pdfURL,
+                tools: tools, fingerDraws: fingerDraws, ref: ref
+            )
+            .background(Color(.systemGray5))
+            .overlay { if selecting { selectionLayer } }
             if !note.formulas.isEmpty { formulaList }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -33,22 +44,40 @@ struct NoteEditor: View {
                 if busy {
                     ProgressView().accessibilityLabel("변환 중")
                 } else {
-                    Button(selecting ? "취소" : "화학식 변환") {
+                    Button(selecting ? "취소" : "텍스트 변환") {
                         if APIKey.load(for: provider) == nil {
-                            editingKey = true
+                            showingSettings = true
                         } else {
                             selecting.toggle()
                         }
                     }
                 }
-                Button("API 키", systemImage: "key") { editingKey = true }
+                Menu("확대/축소", systemImage: "plus.magnifyingglass") {
+                    Button("확대", systemImage: "plus.magnifyingglass") { zoom { $0.zoomScale * 1.5 } }
+                    Button("축소", systemImage: "minus.magnifyingglass") { zoom { $0.zoomScale / 1.5 } }
+                    Button("실제 크기 (100%)") { zoom { _ in 1 } }
+                    Button("너비에 맞추기") { zoom { $0.minimumZoomScale } }
+                }
             }
         }
-        .sheet(isPresented: $editingKey) { KeySheet() }
+        .sheet(isPresented: $showingSettings) { SettingsView() }
+        .onChange(of: tools) { old, new in
+            if new.kind == .eraser, old.kind != .eraser { toolBeforeEraser = old.kind }
+            new.save()
+        }
+        .onPencilDoubleTap { _ in
+            guard doubleTapAction != .ignore else { return }
+            tools.kind = tools.kind == .eraser ? toolBeforeEraser : .eraser
+        }
+        .onAppear {
+            if note.pdfSize != nil, PDFPages(url: note.pdfURL) == nil {
+                error = "이 노트의 PDF 파일을 열 수 없습니다. 필기는 그대로 있습니다."
+            }
+        }
         .sheet(item: $pickingFont) { formula in
             FontPicker { binding(for: formula).wrappedValue.fontName = $0 }
         }
-        .alert("변환하지 못했습니다", isPresented: .isPresent($error), presenting: error) { _ in
+        .alert("완료하지 못했습니다", isPresented: .isPresent($error), presenting: error) { _ in
             Button("확인") {}
         } message: { Text($0) }
     }
@@ -62,7 +91,7 @@ struct NoteEditor: View {
                     .frame(width: box.width, height: box.height)
                     .offset(x: box.minX, y: box.minY)
             } else {
-                Text("변환할 화학식을 드래그해서 감싸세요")
+                Text("변환할 필기를 드래그해서 감싸세요")
                     .padding(10)
                     .background(.thinMaterial, in: Capsule())
                     .frame(maxWidth: .infinity)
@@ -92,7 +121,7 @@ struct NoteEditor: View {
         List {
             ForEach(note.formulas) { formula in
                 HStack(spacing: 20) {
-                    TextField("화학식", text: binding(for: formula).text, axis: .vertical)
+                    TextField("변환한 텍스트", text: binding(for: formula).text, axis: .vertical)
                         .font(.title3)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -148,6 +177,11 @@ struct NoteEditor: View {
         )
     }
 
+    private func zoom(_ scale: (PageCanvas) -> CGFloat) {
+        guard let canvas = ref.view else { return }
+        canvas.zoom(to: scale(canvas))
+    }
+
     /// Applies a change that can move strokes, then shows the new drawing on the canvas.
     private func updatePage(_ change: (inout Note) -> Void) {
         var changed = note
@@ -164,7 +198,8 @@ struct NoteEditor: View {
     private func convert(_ box: CGRect) {
         guard let canvas = ref.view else { return }
         let area = box.offsetBy(dx: canvas.contentOffset.x, dy: canvas.contentOffset.y)
-        guard area.width >= 20, area.height >= 20,
+            .applying(CGAffineTransform(scaleX: 1 / canvas.zoomScale, y: 1 / canvas.zoomScale))
+        guard box.width >= 20, box.height >= 20,
               note.drawing.strokes.contains(where: { $0.renderBounds.intersects(area) }) else {
             error = "선택한 영역에 필기가 없습니다."
             return
@@ -174,9 +209,9 @@ struct NoteEditor: View {
         Task {
             defer { busy = false }
             do {
-                let found = try await recognizeFormulas(png: png, using: provider)
+                let found = try await recognizeText(png: png, using: provider)
                 if found.isEmpty {
-                    self.error = "화학식을 찾지 못했습니다. 더 넓게 감싸거나 또렷하게 써 보세요."
+                    self.error = "글자를 찾지 못했습니다. 더 넓게 감싸거나 또렷하게 써 보세요."
                 } else {
                     note.formulas.append(Formula(text: found.joined(separator: "\n"), area: area))
                 }
@@ -219,55 +254,6 @@ struct FontPicker: UIViewControllerRepresentable {
 
         func fontPickerViewControllerDidCancel(_ controller: UIFontPickerViewController) {
             parent.dismiss()
-        }
-    }
-}
-
-struct KeySheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("provider") private var provider = Provider.claude
-    @State private var choice = Provider.claude
-    @State private var key = ""
-    @State private var error: String?
-
-    private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var hasKey: Bool { APIKey.load(for: choice) != nil }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Picker("서비스", selection: $choice) {
-                    ForEach(Provider.allCases) { Text($0.name).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                Section {
-                    SecureField(hasKey ? "저장된 키 사용 중 (바꾸려면 새 키 입력)" : choice.keyHint, text: $key)
-                } footer: {
-                    Text("키는 이 iPad의 키체인에만 저장됩니다. \(choice.notice)")
-                }
-                if let error { Text(error).foregroundStyle(.red) }
-            }
-            .navigationTitle("인식 서비스와 API 키")
-            .onAppear { choice = provider }
-            // A key typed for one service must not be saved for another.
-            .onChange(of: choice) { key = "" }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("취소") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("저장") {
-                        do {
-                            if !trimmedKey.isEmpty { try APIKey.save(trimmedKey, for: choice) }
-                            provider = choice
-                            dismiss()
-                        } catch {
-                            self.error = error.localizedDescription
-                        }
-                    }
-                    .disabled(trimmedKey.isEmpty && !hasKey)
-                }
-            }
         }
     }
 }
