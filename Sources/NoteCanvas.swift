@@ -41,7 +41,7 @@ struct NoteCanvas: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, PKCanvasViewDelegate {
+    final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
         var parent: NoteCanvas
         // The standard tools, with an eraser that starts out removing whole strokes.
         let picker = PKToolPicker(toolItems: PKToolPicker.defaultToolItems.map { item -> PKToolPickerItem in
@@ -52,7 +52,7 @@ struct NoteCanvas: UIViewRepresentable {
         private let outline = SelectionOutline()
         private let tap = UITapGestureRecognizer()
         private let pan = UIPanGestureRecognizer()
-        /// The text under the finger as it was when the drag began.
+        /// The text under the finger as it was when the finger landed.
         private var grabbed: (formula: Formula, resizing: Bool)?
         /// The same text at the finger's position. Saved only when the finger lifts,
         /// because every change to the note writes its file.
@@ -69,10 +69,18 @@ struct NoteCanvas: UIViewRepresentable {
             tap.addTarget(self, action: #selector(tapped))
             pan.addTarget(self, action: #selector(panned))
             pan.maximumNumberOfTouches = 1
+            pan.delegate = self
             layer.addGestureRecognizer(tap)
             layer.addGestureRecognizer(pan)
             canvas.addSubview(layer)
             canvas.panGestureRecognizer.require(toFail: pan)
+        }
+
+        /// Remembers the text here, because the finger may have left the handle once the drag is recognized.
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            // A second finger must not replace the text that is being dragged.
+            if gesture.numberOfTouches == 0 { grabbed = text(at: touch.location(in: layer)) }
+            return true
         }
 
         /// The topmost text at a point on the page, and whether the point is on its resize handle.
@@ -93,12 +101,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         @objc private func panned() {
             let distance = pan.translation(in: layer)
-            if pan.state == .began {
-                // The finger has already moved a little when the drag is recognized.
-                let point = pan.location(in: layer)
-                grabbed = text(at: CGPoint(x: point.x - distance.x, y: point.y - distance.y))
-                parent.selected = grabbed?.formula.id
-            }
+            if pan.state == .began { parent.selected = grabbed?.formula.id }
             guard let grabbed, let size = grabbed.formula.layout?.frame.size else { return }
             var formula = grabbed.formula
             if grabbed.resizing {
