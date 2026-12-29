@@ -62,8 +62,8 @@ struct NoteCanvas: UIViewRepresentable {
             self.parent = parent
         }
 
-        /// The texts live in a layer above the ink that only takes finger touches on a text, so the
-        /// Pencil can still write over a text and a finger anywhere else scrolls or draws as before.
+        /// The texts live in a layer above the ink that only takes touches on a text, so
+        /// everywhere else the canvas scrolls and draws as before.
         func addTextLayer(to canvas: PKCanvasView) {
             layer.takesTouch = { [weak self] in self?.text(at: $0) != nil }
             tap.addTarget(self, action: #selector(tapped))
@@ -82,7 +82,7 @@ struct NoteCanvas: UIViewRepresentable {
                 let corner = SelectionOutline.frame(around: frame)
                 if hypot(point.x - corner.maxX, point.y - corner.maxY) <= 22 { return (formula, true) }
             }
-            let hit = placed.last { $0.layout?.frame.insetBy(dx: -12, dy: -12).contains(point) == true }
+            let hit = placed.last { $0.layout?.frame.insetBy(dx: -6, dy: -6).contains(point) == true }
             return hit.map { ($0, false) }
         }
 
@@ -164,13 +164,13 @@ struct NoteCanvas: UIViewRepresentable {
     }
 }
 
-/// Passes every touch through to the canvas, except a finger on a text.
+/// Passes every touch through to the canvas, except on a text.
+// shortcut: also takes a Pencil that starts on a text, UIKit does not tell the touch type this early
 final class TextLayer: UIView {
     var takesTouch: (CGPoint) -> Bool = { _ in false }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        let isPencil = event?.allTouches?.contains { $0.type == .pencil } ?? false
-        return !isPencil && takesTouch(point)
+        takesTouch(point)
     }
 }
 
