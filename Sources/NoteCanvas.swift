@@ -6,6 +6,17 @@ final class CanvasRef {
     weak var view: PKCanvasView?
 }
 
+func trace(_ text: String) { NSLog("TRACE %@", text) }
+func brief(_ g: UIGestureRecognizer) -> String { "\(type(of: g))(\(g.name ?? "-")) on \(g.view.map { "\(type(of: $0))" } ?? "nil") state \(g.state.rawValue)" }
+final class TracingCanvas: PKCanvasView {
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        let ok = super.gestureRecognizerShouldBegin(g); trace("view shouldBegin \(ok) \(brief(g))"); return ok
+    }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let v = super.hitTest(point, with: event); trace("hitTest \(point) -> \(v.map { "\(type(of: $0))" } ?? "nil")"); return v
+    }
+}
+
 struct NoteCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
     @Binding var formulas: [Formula]
@@ -13,7 +24,7 @@ struct NoteCanvas: UIViewRepresentable {
     let ref: CanvasRef
 
     func makeUIView(context: Context) -> PKCanvasView {
-        let canvas = PKCanvasView()
+        let canvas = TracingCanvas()
         canvas.drawing = drawing
         canvas.delegate = context.coordinator
         canvas.backgroundColor = .white
@@ -67,6 +78,8 @@ struct NoteCanvas: UIViewRepresentable {
             tap.addTarget(self, action: #selector(tapped))
             pan.addTarget(self, action: #selector(panned))
             pan.maximumNumberOfTouches = 1
+            canvas.panGestureRecognizer.addTarget(self, action: #selector(any))
+            canvas.drawingGestureRecognizer.addTarget(self, action: #selector(any))
             for gesture in [tap, pan] {
                 gesture.delegate = self
                 gesture.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
@@ -76,7 +89,10 @@ struct NoteCanvas: UIViewRepresentable {
             }
         }
 
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy o: UIGestureRecognizer) -> Bool { trace("relation \(brief(g)) / \(brief(o))"); return false }
+        @objc func any(_ g: UIGestureRecognizer) { trace("fired \(brief(g))") }
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            trace("receive \(brief(gesture)) at \(touch.location(in: gesture.view)) type \(touch.type.rawValue) hit \(text(at: touch.location(in: gesture.view)) != nil) policy \((gesture.view as! PKCanvasView).drawingPolicy.rawValue)")
             if text(at: touch.location(in: gesture.view)) != nil { return true }
             // A tap beside the selected text deselects it.
             return gesture === tap && parent.selected != nil
@@ -99,6 +115,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         @objc private func panned() {
             guard let canvas = pan.view as? PKCanvasView else { return }
+            trace("panned \(pan.state.rawValue) \(pan.location(in: canvas)) grabbed \(grabbed != nil)")
             let distance = pan.translation(in: canvas)
             if pan.state == .began {
                 // The finger has already moved a little when the drag is recognized.

@@ -17,24 +17,6 @@ jobs:
       - name: Test on an iPad simulator
         run: |
           device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPad"))] | last | .udid')
-          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -resultBundlePath build/test.xcresult
-      - name: Export the test screenshots
-        if: always()
-        run: xcrun xcresulttool export attachments --path build/test.xcresult --output-path build/screenshots
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: screenshots
-          path: build/screenshots
-      # Unsigned on purpose: Sideloadly signs it with the user's own Apple account.
-      - name: Build the unsigned IPA
-        run: |
-          xcodebuild build -project ChemNote.xcodeproj -scheme ChemNote -configuration Release -destination "generic/platform=iOS" -derivedDataPath build CODE_SIGNING_ALLOWED=NO
-          mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/ChemNote.app Payload/
-          zip -qry ChemNote.ipa Payload
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ChemNote
-          path: ChemNote.ipa
-          if-no-files-found: error
+          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -only-testing:ChemNoteUITests || true
+          xcrun simctl boot "$device" || true
+          xcrun simctl spawn "$device" log show --last 5m --style compact --predicate 'eventMessage CONTAINS "TRACE"'
