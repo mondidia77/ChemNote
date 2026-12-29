@@ -12,6 +12,8 @@ final class PageCanvas: PKCanvasView {
     /// Whether a note opens with its full width visible instead of at 100%.
     var opensFitted = false
     private var fit: CGFloat?
+    /// The point of the page between the two fingers when the pinch began.
+    private var pinched = CGPoint.zero
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -24,11 +26,44 @@ final class PageCanvas: PKCanvasView {
         minimumZoomScale = newFit
         maximumZoomScale = 5
         if wasFitted || zoomScale < newFit { zoomScale = newFit }
-        if isFirst { contentOffset = .zero }
+        guard isFirst else { return }
+        contentOffset = .zero
+        pinchGestureRecognizer?.addTarget(self, action: #selector(pinch))
     }
 
+    /// Zooms around the middle of the visible part.
     func zoom(to scale: CGFloat) {
-        setZoomScale(min(max(scale, minimumZoomScale), maximumZoomScale), animated: true)
+        let middle = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+        zoom(to: scale, keeping: pagePoint(at: middle), at: middle)
+    }
+
+    private func pagePoint(at point: CGPoint) -> CGPoint {
+        CGPoint(x: (contentOffset.x + point.x) / zoomScale, y: (contentOffset.y + point.y) / zoomScale)
+    }
+
+    private func zoom(to scale: CGFloat, keeping page: CGPoint, at point: CGPoint) {
+        zoomScale = min(max(scale, minimumZoomScale), maximumZoomScale)
+        contentOffset = CGPoint(
+            x: min(max(page.x * zoomScale - point.x, 0), max(contentSize.width - bounds.width, 0)),
+            y: min(max(page.y * zoomScale - point.y, 0), max(contentSize.height - bounds.height, 0))
+        )
+    }
+
+    /// PKCanvasView recognizes the pinch but does not apply its scale, so this does.
+    @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
+        let location = gesture.location(in: self)
+        let point = CGPoint(x: location.x - bounds.minX, y: location.y - bounds.minY)
+        switch gesture.state {
+        case .began:
+            pinched = pagePoint(at: point)
+            // Moving both fingers already moves the page here.
+            panGestureRecognizer.isEnabled = false
+        case .changed:
+            // The middle jumps when one of the fingers is lifted.
+            if gesture.numberOfTouches == 2 { zoom(to: gesture.scale, keeping: pinched, at: point) }
+        default:
+            panGestureRecognizer.isEnabled = true
+        }
     }
 }
 
@@ -117,7 +152,6 @@ struct NoteCanvas: UIViewRepresentable {
             background?.transform = CGAffineTransform(scaleX: scale, y: scale)
             layer.transform = CGAffineTransform(scaleX: scale, y: scale)
             scrollView.accessibilityValue = "\(Int((scale * 100).rounded()))%"
-            scrollView.contentSize = CGSize(width: parent.pageSize.width * scale, height: parent.pageSize.height * scale)
         }
 
         /// The texts live in a layer above the ink that only takes touches on a text, so
