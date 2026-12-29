@@ -96,12 +96,17 @@ final class TouchTests: XCTestCase {
         app.buttons["굵게"].tap()
         point(110 * scale, 135 * scale).press(forDuration: 0.05, thenDragTo: point(260 * scale, 135 * scale))
         shoot("b highlighter")
+        func percent() -> Int { Int((page.value as? String ?? "").dropLast()) ?? 0 }
+        let fitted = percent()
+        XCTAssertGreaterThan(fitted, 0)
         page.pinch(withScale: 2, velocity: 2)
         sleep(2)
         shoot("c pinched")
+        XCTAssertGreaterThan(percent(), fitted + 20)
         app.buttons["확대/축소"].firstMatch.tap()
         app.buttons["너비에 맞추기"].tap()
         sleep(1)
+        XCTAssertEqual(percent(), fitted)
         app.buttons["지우개"].tap()
         point(200 * scale, 60 * scale).press(forDuration: 0.05, thenDragTo: point(200 * scale, 120 * scale))
         shoot("d fitted, pen line erased")
@@ -121,5 +126,10 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["인식 서비스"].firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         shoot("f settings")
+        app.buttons["완료"].tap()
+        app.buttons["펜"].firstMatch.tap()
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        shoot("g portrait")
     }
 }

@@ -65,7 +65,9 @@ struct ToolSettings: Codable, Equatable {
     private func inkingTool(_ type: PKInk.InkType) -> PKInkingTool {
         let range = type.validWidthRange
         let width = min(max(type.defaultWidth * [0.6, 1, 2.2][width], range.lowerBound), range.upperBound)
-        return PKInkingTool(type, color: UIColor(Color(hex: color)), width: width)
+        // The ink lies above an imported PDF, whose text must stay readable under the highlighter.
+        let opacity = type == .marker ? 0.4 : 1
+        return PKInkingTool(type, color: UIColor(Color(hex: color)).withAlphaComponent(opacity), width: width)
     }
 
     static func load() -> ToolSettings {

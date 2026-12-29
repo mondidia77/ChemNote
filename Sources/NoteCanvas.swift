@@ -116,6 +116,7 @@ struct NoteCanvas: UIViewRepresentable {
             let scale = scrollView.zoomScale
             background?.transform = CGAffineTransform(scaleX: scale, y: scale)
             layer.transform = CGAffineTransform(scaleX: scale, y: scale)
+            scrollView.accessibilityValue = "\(Int((scale * 100).rounded()))%"
             scrollView.contentSize = CGSize(width: parent.pageSize.width * scale, height: parent.pageSize.height * scale)
         }
 
