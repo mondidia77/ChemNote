@@ -12,13 +12,19 @@ struct Formula: Codable, Identifiable {
     /// Set once the user moves or resizes the text. Until then both follow `area`.
     var origin: CGPoint?
     var fontSize: CGFloat?
+    /// PostScript name of the chosen font, or nil for the system font.
+    var fontName: String?
+
+    func font(size: CGFloat) -> UIFont {
+        fontName.flatMap { UIFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
+    }
 
     /// Where the text sits on the page and how large it is, or nil while the handwriting is shown.
     var layout: (frame: CGRect, fontSize: CGFloat)? {
         guard ink != nil, let area else { return nil }
         func measure(_ size: CGFloat) -> CGSize {
             let bounds = ((text.isEmpty ? " " : text) as NSString)
-                .size(withAttributes: [.font: UIFont.systemFont(ofSize: size)])
+                .size(withAttributes: [.font: font(size: size)])
             return CGSize(width: ceil(bounds.width), height: ceil(bounds.height))
         }
         var size = fontSize ?? 0
@@ -90,6 +96,14 @@ final class NoteStore {
     var error: String?
 
     init() {
+        #if DEBUG
+        // Lets the UI test start with a prepared note.
+        if let json = ProcessInfo.processInfo.environment["NOTE_JSON"],
+           let note = try? JSONDecoder().decode(Note.self, from: Data(json.utf8)) {
+            notes = [note]
+            return
+        }
+        #endif
         let files = (try? FileManager.default.contentsOfDirectory(
             at: .documentsDirectory, includingPropertiesForKeys: nil)) ?? []
         for file in files where file.pathExtension == "json" {

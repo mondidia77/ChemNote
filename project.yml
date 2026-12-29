@@ -22,7 +22,7 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
     scheme:
-      testTargets: [ChemNoteTests]
+      testTargets: [ChemNoteTests, ChemNoteUITests]
   ChemNoteTests:
     type: bundle.unit-test
     platform: iOS
@@ -32,3 +32,13 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.ChemNoteTests
+  ChemNoteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    # The note model is compiled in, so the test can prepare a note.
+    sources: [UITests, Sources/NoteStore.swift]
+    dependencies:
+      - target: ChemNote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.ChemNoteUITests

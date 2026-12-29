@@ -6,22 +6,17 @@ struct NoteEditor: View {
     @AppStorage("provider") private var provider = Provider.claude
     @State private var ref = CanvasRef()
     @State private var selecting = false
-    @State private var arranging = false
+    @State private var selected: UUID?
+    @State private var pickingFont: Formula?
     @State private var box: CGRect?
     @State private var busy = false
     @State private var editingKey = false
     @State private var error: String?
 
-    private var hasText: Bool { note.formulas.contains { $0.ink != nil } }
-
     var body: some View {
         VStack(spacing: 0) {
-            // While arranging, the layer above draws the texts instead of the canvas.
-            NoteCanvas(drawing: $note.drawing, formulas: arranging ? [] : note.formulas, ref: ref)
-                .overlay {
-                    if selecting { selectionLayer }
-                    if arranging { arrangeLayer }
-                }
+            NoteCanvas(drawing: $note.drawing, formulas: $note.formulas, selected: $selected, ref: ref)
+                .overlay { if selecting { selectionLayer } }
             if !note.formulas.isEmpty { formulaList }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -32,16 +27,10 @@ struct NoteEditor: View {
                     .frame(width: 260)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if hasText && !selecting {
-                    Button(arranging ? "완료" : "텍스트 이동") {
-                        // Stops a scroll in progress, the layer relies on a fixed position.
-                        if let canvas = ref.view { canvas.setContentOffset(canvas.contentOffset, animated: false) }
-                        arranging.toggle()
-                    }
+                if let formula = note.formulas.first(where: { $0.id == selected && $0.ink != nil }) {
+                    styleMenu(for: formula)
                 }
-                if arranging {
-                    EmptyView()
-                } else if busy {
+                if busy {
                     ProgressView().accessibilityLabel("변환 중")
                 } else {
                     Button(selecting ? "취소" : "화학식 변환") {
@@ -55,8 +44,10 @@ struct NoteEditor: View {
                 Button("API 키", systemImage: "key") { editingKey = true }
             }
         }
-        .onChange(of: hasText) { if !hasText { arranging = false } }
         .sheet(isPresented: $editingKey) { KeySheet() }
+        .sheet(item: $pickingFont) { formula in
+            FontPicker { binding(for: formula).wrappedValue.fontName = $0 }
+        }
         .alert("변환하지 못했습니다", isPresented: .isPresent($error), presenting: error) { _ in
             Button("확인") {}
         } message: { Text($0) }
@@ -97,19 +88,6 @@ struct NoteEditor: View {
         )
     }
 
-    private var arrangeLayer: some View {
-        let visible = ref.view?.bounds ?? .zero
-        return ZStack(alignment: .topLeading) {
-            Color.black.opacity(0.08)
-            ForEach(note.formulas) { formula in
-                if let frame = formula.layout?.frame, frame.intersects(visible) {
-                    ArrangeableText(formula: binding(for: formula), scroll: visible.origin)
-                }
-            }
-        }
-        .clipped()
-    }
-
     private var formulaList: some View {
         List {
             ForEach(note.formulas) { formula in
@@ -124,6 +102,7 @@ struct NoteEditor: View {
                             Button("텍스트로 교체") { updatePage { $0.placeText(id) } }
                         } else {
                             Button("필기로 되돌리기") { updatePage { $0.restoreInk(id) } }
+                            styleMenu(for: formula)
                         }
                     }
                     Button("복사", systemImage: "doc.on.doc") {
@@ -144,6 +123,18 @@ struct NoteEditor: View {
         }
         .listStyle(.plain)
         .frame(height: 180)
+    }
+
+    private func styleMenu(for formula: Formula) -> some View {
+        let text = binding(for: formula)
+        return Menu("글꼴과 크기", systemImage: "textformat") {
+            Button("글꼴 선택") { pickingFont = formula }
+            if formula.fontName != nil {
+                Button("기본 글꼴로") { text.wrappedValue.fontName = nil }
+            }
+            Button("크게") { text.wrappedValue.scaleText(by: 1.1) }
+            Button("작게") { text.wrappedValue.scaleText(by: 1 / 1.1) }
+        }
     }
 
     /// Looks the formula up by id. `ForEach($note.formulas)` binds by index, which can crash after a deletion.
@@ -196,60 +187,39 @@ struct NoteEditor: View {
     }
 }
 
-/// A replaced text that can be dragged around and resized from its bottom right corner.
-struct ArrangeableText: View {
-    @Binding var formula: Formula
-    let scroll: CGPoint
-    // Saved only when the finger lifts, because every change to the note writes its file.
-    @GestureState private var distance = CGSize.zero
-    @GestureState private var factor: CGFloat = 1
+/// The system's font list. Returns the PostScript name of the picked font.
+struct FontPicker: UIViewControllerRepresentable {
+    let onPick: (String?) -> Void
+    @Environment(\.dismiss) private var dismiss
 
-    private let margin: CGFloat = 12
-
-    var body: some View {
-        if let layout = formula.layout {
-            Text(formula.text)
-                .font(.system(size: layout.fontSize * factor))
-                .foregroundStyle(.black)
-                .fixedSize()
-                .padding(margin)
-                .overlay { Rectangle().stroke(.blue, style: StrokeStyle(lineWidth: 1, dash: [5])) }
-                .contentShape(Rectangle())
-                .gesture(
-                    // Global, because the view moves under the finger.
-                    DragGesture(coordinateSpace: .global)
-                        .updating($distance) { drag, state, _ in state = drag.translation }
-                        .onEnded { formula.moveText(by: $0.translation) }
-                )
-                .overlay(alignment: .bottomTrailing) { handle(layout.frame.size) }
-                .offset(
-                    x: layout.frame.minX - scroll.x - margin + distance.width,
-                    y: layout.frame.minY - scroll.y - margin + distance.height
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(formula.text)
-                .accessibilityHint("위아래로 쓸어 크기를 조절합니다")
-                .accessibilityAdjustableAction { direction in
-                    formula.scaleText(by: direction == .increment ? 1.1 : 1 / 1.1)
-                }
-        }
+    func makeUIViewController(context: Context) -> UIFontPickerViewController {
+        let configuration = UIFontPickerViewController.Configuration()
+        configuration.includeFaces = true
+        let controller = UIFontPickerViewController(configuration: configuration)
+        controller.delegate = context.coordinator
+        return controller
     }
 
-    private func handle(_ size: CGSize) -> some View {
-        func scale(_ drag: DragGesture.Value) -> CGFloat {
-            max(1 + (drag.translation.width + drag.translation.height) / (size.width + size.height), 0.1)
+    func updateUIViewController(_ controller: UIFontPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    @MainActor
+    final class Coordinator: NSObject, UIFontPickerViewControllerDelegate {
+        let parent: FontPicker
+
+        init(parent: FontPicker) {
+            self.parent = parent
         }
-        return Circle()
-            .fill(.blue)
-            .frame(width: 18, height: 18)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-            .offset(x: 22, y: 22)
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .updating($factor) { drag, state, _ in state = scale(drag) }
-                    .onEnded { formula.scaleText(by: scale($0)) }
-            )
+
+        func fontPickerViewControllerDidPickFont(_ controller: UIFontPickerViewController) {
+            parent.onPick(controller.selectedFontDescriptor?.postscriptName)
+            parent.dismiss()
+        }
+
+        func fontPickerViewControllerDidCancel(_ controller: UIFontPickerViewController) {
+            parent.dismiss()
+        }
     }
 }
 

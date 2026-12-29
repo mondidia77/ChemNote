@@ -34,7 +34,13 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(after.fontSize, before.fontSize * 2, accuracy: 0.01)
         XCTAssertEqual(after.frame.origin, CGPoint(x: 30, y: 0))
 
+        note.formulas[0].fontName = "Courier-Bold"
         note = try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(note))
+        XCTAssertEqual(note.formulas[0].font(size: 20).fontName, "Courier-Bold")
+        XCTAssertNotEqual(note.formulas[0].layout?.frame.width, after.frame.width)
+        note.formulas[0].fontName = "No such font"
+        XCTAssertEqual(note.formulas[0].font(size: 20), .systemFont(ofSize: 20))
+
         note.restoreInk(id)
         XCTAssertEqual(note.drawing.strokes.count, 2)
         XCTAssertNil(note.formulas[0].layout)
