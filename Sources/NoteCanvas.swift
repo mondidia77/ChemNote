@@ -170,6 +170,7 @@ final class TextLayer: UIView {
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         let isPencil = event?.allTouches?.contains { $0.type == .pencil } ?? false
+        NSLog("TRACE inside %@ touches %@", "\(point)", "\(event?.allTouches?.map { $0.type.rawValue } ?? [-1])")
         return !isPencil && takesTouch(point)
     }
 }
