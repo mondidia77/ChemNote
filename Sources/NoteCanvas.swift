@@ -21,7 +21,7 @@ struct NoteCanvas: UIViewRepresentable {
         canvas.contentSize = notePageSize
         canvas.accessibilityIdentifier = "page"
         ref.view = canvas
-        context.coordinator.addGestures(to: canvas)
+        context.coordinator.addTextLayer(to: canvas)
 
         let picker = context.coordinator.picker
         picker.addObserver(canvas)
@@ -33,7 +33,7 @@ struct NoteCanvas: UIViewRepresentable {
 
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.showTexts(on: canvas)
+        context.coordinator.showTexts()
     }
 
     func makeCoordinator() -> Coordinator {
@@ -41,13 +41,14 @@ struct NoteCanvas: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, PKCanvasViewDelegate {
         var parent: NoteCanvas
         // The standard tools, with an eraser that starts out removing whole strokes.
         let picker = PKToolPicker(toolItems: PKToolPicker.defaultToolItems.map { item -> PKToolPickerItem in
             item is PKToolPickerEraserItem ? PKToolPickerEraserItem(type: .vector) : item
         })
         private var labels: [UUID: UILabel] = [:]
+        private let layer = TextLayer(frame: CGRect(origin: .zero, size: notePageSize))
         private let outline = SelectionOutline()
         private let tap = UITapGestureRecognizer()
         private let pan = UIPanGestureRecognizer()
@@ -61,25 +62,17 @@ struct NoteCanvas: UIViewRepresentable {
             self.parent = parent
         }
 
-        /// The gestures sit on the canvas and only accept fingers on a text, so the Pencil can
-        /// still write over a text and a finger anywhere else scrolls or draws as before.
-        func addGestures(to canvas: PKCanvasView) {
+        /// The texts live in a layer above the ink that only takes finger touches on a text, so the
+        /// Pencil can still write over a text and a finger anywhere else scrolls or draws as before.
+        func addTextLayer(to canvas: PKCanvasView) {
+            layer.takesTouch = { [weak self] in self?.text(at: $0) != nil }
             tap.addTarget(self, action: #selector(tapped))
             pan.addTarget(self, action: #selector(panned))
             pan.maximumNumberOfTouches = 1
-            for gesture in [tap, pan] {
-                gesture.delegate = self
-                gesture.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
-                canvas.addGestureRecognizer(gesture)
-                canvas.panGestureRecognizer.require(toFail: gesture)
-                canvas.drawingGestureRecognizer.require(toFail: gesture)
-            }
-        }
-
-        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            if text(at: touch.location(in: gesture.view)) != nil { return true }
-            // A tap beside the selected text deselects it.
-            return gesture === tap && parent.selected != nil
+            layer.addGestureRecognizer(tap)
+            layer.addGestureRecognizer(pan)
+            canvas.addSubview(layer)
+            canvas.panGestureRecognizer.require(toFail: pan)
         }
 
         /// The topmost text at a point on the page, and whether the point is on its resize handle.
@@ -94,15 +87,15 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         @objc private func tapped() {
-            parent.selected = text(at: tap.location(in: tap.view))?.formula.id
+            let id = text(at: tap.location(in: layer))?.formula.id
+            parent.selected = id == parent.selected ? nil : id
         }
 
         @objc private func panned() {
-            guard let canvas = pan.view as? PKCanvasView else { return }
-            let distance = pan.translation(in: canvas)
+            let distance = pan.translation(in: layer)
             if pan.state == .began {
                 // The finger has already moved a little when the drag is recognized.
-                let point = pan.location(in: canvas)
+                let point = pan.location(in: layer)
                 grabbed = text(at: CGPoint(x: point.x - distance.x, y: point.y - distance.y))
                 parent.selected = grabbed?.formula.id
             }
@@ -125,11 +118,11 @@ struct NoteCanvas: UIViewRepresentable {
                 self.grabbed = nil
                 dragged = nil
             }
-            showTexts(on: canvas)
+            showTexts()
         }
 
-        /// Labels are subviews of the canvas, so they scroll with the ink.
-        func showTexts(on canvas: PKCanvasView) {
+        /// The layer is part of the canvas, so the texts scroll with the ink.
+        func showTexts() {
             let formulas = parent.formulas.map { $0.id == dragged?.id ? dragged ?? $0 : $0 }
             for (id, label) in labels where !formulas.contains(where: { $0.id == id && $0.ink != nil }) {
                 label.removeFromSuperview()
@@ -142,7 +135,7 @@ struct NoteCanvas: UIViewRepresentable {
                 if label.superview == nil {
                     label.numberOfLines = 0
                     label.textColor = .black
-                    canvas.addSubview(label)
+                    layer.addSubview(label)
                     labels[formula.id] = label
                 }
                 label.text = formula.text
@@ -150,7 +143,7 @@ struct NoteCanvas: UIViewRepresentable {
                 label.frame = layout.frame
                 if formula.id == parent.selected {
                     outline.frame = SelectionOutline.frame(around: layout.frame)
-                    canvas.addSubview(outline)
+                    layer.addSubview(outline)
                 }
             }
         }
@@ -159,11 +152,25 @@ struct NoteCanvas: UIViewRepresentable {
             parent.drawing = canvas.drawing
         }
 
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            parent.selected = nil
+        }
+
         func canvasViewDidBeginUsingTool(_ canvas: PKCanvasView) {
             parent.selected = nil
             // Brings the tool picker back after a text field took the focus.
             canvas.becomeFirstResponder()
         }
+    }
+}
+
+/// Passes every touch through to the canvas, except a finger on a text.
+final class TextLayer: UIView {
+    var takesTouch: (CGPoint) -> Bool = { _ in false }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let isPencil = event?.allTouches?.contains { $0.type == .pencil } ?? false
+        return !isPencil && takesTouch(point)
     }
 }
 

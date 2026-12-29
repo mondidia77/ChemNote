@@ -35,7 +35,7 @@ final class TouchTests: XCTestCase {
         expectSelection(false, "1 opened")
         point(130, 130).press(forDuration: 0.05, thenDragTo: point(330, 250))
         expectSelection(true, "2 moved")
-        point(60, 350).tap()
+        point(330, 250).tap()
         expectSelection(false, "3 deselected")
         point(330, 250).tap()
         expectSelection(true, "4 selected at the new place")
@@ -43,7 +43,8 @@ final class TouchTests: XCTestCase {
         let frame = try XCTUnwrap(note.formulas[0].layout?.frame).offsetBy(dx: 200, dy: 120)
         point(frame.maxX + 8, frame.maxY + 8)
             .press(forDuration: 0.05, thenDragTo: point(frame.maxX + 88, frame.maxY + 88))
-        point(60, 350).tap()
+        // Drawing deselects too.
+        point(60, 300).press(forDuration: 0.05, thenDragTo: point(200, 320))
         expectSelection(false, "5 resized")
         // Outside the old size, inside the new one.
         point(frame.maxX + 40, frame.maxY + 30).tap()

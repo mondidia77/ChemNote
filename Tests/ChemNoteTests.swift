@@ -69,7 +69,7 @@ final class ChemNoteTests: XCTestCase {
 
         let canvas = try XCTUnwrap(waitFor { self.find(PKCanvasView.self, in: window) })
         XCTAssertEqual(canvas.drawing.strokes.count, 1)
-        XCTAssertNotNil(waitFor { canvas.subviews.first { ($0 as? UILabel)?.text == "H₂O" } })
+        XCTAssertNotNil(waitFor { self.find(TextLayer.self, in: canvas)?.subviews.first { ($0 as? UILabel)?.text == "H₂O" } })
     }
 
     /// One stroke inside the converted area and one outside it.
