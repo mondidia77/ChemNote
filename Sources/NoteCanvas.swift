@@ -57,9 +57,12 @@ struct NoteCanvas: UIViewRepresentable {
             // The ink is drawn above the PDF, so the canvas itself must be transparent.
             canvas.isOpaque = false
             canvas.backgroundColor = .clear
-            context.coordinator.addBackground(PDFBackground(pages: pages), to: canvas)
+            _ = pages
         }
-        context.coordinator.addTextLayer(to: canvas)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            canvas.pinchGestureRecognizer?.addTarget(context.coordinator, action: #selector(Coordinator.pinchTrace))
+            NSLog("TRACE subviews \(canvas.subviews.map { "\(type(of: $0))" }) zoomView \(String(describing: canvas.delegate?.viewForZooming?(in: canvas)))")
+        }
         return canvas
     }
 
@@ -216,6 +219,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         func scrollViewWillBeginZooming(_ s: UIScrollView, with view: UIView?) { NSLog("TRACE begin zoom \(String(describing: s.pinchGestureRecognizer))") }
         func scrollViewDidEndZooming(_ s: UIScrollView, with view: UIView?, atScale scale: CGFloat) { NSLog("TRACE end zoom \(scale) min \(s.minimumZoomScale) max \(s.maximumZoomScale)") }
+        @objc func pinchTrace(_ g: UIPinchGestureRecognizer) { NSLog("TRACE pinch \(g.state.rawValue) scale \(g.scale) touches \(g.numberOfTouches) zoom \((g.view as! UIScrollView).zoomScale)") }
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             parent.selected = nil
         }
