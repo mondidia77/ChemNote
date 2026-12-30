@@ -27,6 +27,15 @@ enum Provider: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The model of each attempt. A busy Gemini model can stay busy for long, so later attempts use others.
+    var models: [String] {
+        switch self {
+        case .claude: Array(repeating: "claude-opus-5-6", count: 3)
+        case .gemini: ["gemini-helium", "gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        case .openAI: Array(repeating: "gpt-6.3-astra", count: 3)
+        }
+    }
+
     var notice: String {
         switch self {
         case .claude: "선택한 영역의 필기 이미지가 Anthropic 서버로 전송되고, 사용량만큼 요금이 부과됩니다."
@@ -57,15 +66,35 @@ func recognizeText(png: Data, using provider: Provider) async throws -> [String]
     guard let key = APIKey.load(for: provider) else {
         throw AppError(errorDescription: "\(provider.name) API 키를 먼저 입력하세요.")
     }
-    let (data, response) = try await URLSession.shared.data(for: makeRequest(png: png, key: key, provider: provider))
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    guard status == 200 else {
-        throw AppError(errorDescription: "\(provider.name) 오류 \(status): \(serverMessage(data))")
+    let data = try await firstAnswer(from: provider) { model in
+        let request = try makeRequest(png: png, key: key, provider: provider, model: model)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
     return try parseLines(data, from: provider)
 }
 
-private func makeRequest(png: Data, key: String, provider: Provider) throws -> URLRequest {
+/// Tries the provider's models in turn while the server is busy. Other errors, such as a wrong key, end it at once.
+func firstAnswer(
+    from provider: Provider,
+    firstDelay: Double = 1,
+    send: (String) async throws -> (Data, Int)
+) async throws -> Data {
+    var failure = ""
+    for (attempt, model) in provider.models.enumerated() {
+        if attempt > 0 {
+            let delay = firstDelay * pow(2, Double(attempt - 1))
+            try await Task.sleep(for: .seconds(delay * .random(in: 1...1.3)))
+        }
+        let (data, status) = try await send(model)
+        if status == 200 { return data }
+        failure = "\(provider.name) 오류 \(status): \(serverMessage(data))"
+        guard [408, 429, 500, 502, 503, 504, 529].contains(status) else { break }
+    }
+    throw AppError(errorDescription: failure)
+}
+
+private func makeRequest(png: Data, key: String, provider: Provider, model: String) throws -> URLRequest {
     let image = png.base64EncodedString()
     let list: [String: Any] = ["type": "array", "items": ["type": "string"]]
     let schema: [String: Any] = [
@@ -96,7 +125,7 @@ private func makeRequest(png: Data, key: String, provider: Provider) throws -> U
         let format: [String: Any] = ["type": "json_schema", "schema": schema]
         let outputConfig: [String: Any] = ["effort": "medium", "format": format]
         body = [
-            "model": "claude-opus-5-6",
+            "model": model,
             "max_tokens": 16000,
             "fallbacks": "default",
             "output_config": outputConfig,
@@ -111,7 +140,7 @@ private func makeRequest(png: Data, key: String, provider: Provider) throws -> U
         ]
         let format: [String: Any] = ["type": "text", "mime_type": "application/json", "schema": schema]
         body = [
-            "model": "gemini-helium",
+            "model": model,
             "store": false,
             "input": input,
             "response_format": format
@@ -126,7 +155,7 @@ private func makeRequest(png: Data, key: String, provider: Provider) throws -> U
         let message: [String: Any] = ["role": "user", "content": content]
         let format: [String: Any] = ["type": "json_schema", "name": "lines", "strict": true, "schema": schema]
         body = [
-            "model": "gpt-6.3-astra",
+            "model": model,
             "store": false,
             "input": [message],
             "text": ["format": format]

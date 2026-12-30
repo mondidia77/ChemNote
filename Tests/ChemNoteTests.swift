@@ -20,6 +20,30 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(serverMessage(Data(#"[{"error":{"code":400,"message":"bad key"}}]"#.utf8)), "bad key")
     }
 
+    func testTriesOtherModelsOnlyWhileTheServerIsBusy() async throws {
+        var asked: [String] = []
+        let answer = try await firstAnswer(from: .gemini, firstDelay: 0) { model in
+            asked.append(model)
+            return model == "gemini-3.8-flash" ? (Data("ok".utf8), 200) : (Data(), 503)
+        }
+        XCTAssertEqual(answer, Data("ok".utf8))
+        XCTAssertEqual(asked, ["gemini-helium", "gemini-helium", "gemini-3.8-flash"])
+
+        for (status, attempts) in [(503, 4), (403, 1)] {
+            asked = []
+            do {
+                _ = try await firstAnswer(from: .gemini, firstDelay: 0) { model in
+                    asked.append(model)
+                    return (Data(#"{"error":{"message":"no"}}"#.utf8), status)
+                }
+                XCTFail("must throw")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, "Gemini 오류 \(status): no")
+            }
+            XCTAssertEqual(asked.count, attempts)
+        }
+    }
+
     func testReplacedTextMovesResizesAndRestoresTheInk() throws {
         var note = sampleNote()
         let id = note.formulas[0].id
