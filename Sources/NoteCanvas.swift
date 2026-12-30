@@ -170,6 +170,8 @@ struct NoteCanvas: UIViewRepresentable {
         private let lasso = UIPanGestureRecognizer()
         private let lassoLine = CAShapeLayer()
         private var lassoPoints: [CGPoint] = []
+        /// Where the touch landed. Once the drag is recognized it can already be beside the handle.
+        private var lassoStart = CGPoint.zero
         /// What was picked with the lasso: positions in `drawing`, texts, and the area around them.
         /// `capture` is what the lasso went around. With nothing there, both are the same.
         private var picked: (strokes: [Int], texts: [UUID], area: CGRect, capture: CGRect, drawing: PKDrawing)?
@@ -241,7 +243,7 @@ struct NoteCanvas: UIViewRepresentable {
             if let old, size.height > old.size.height {
                 let bottom = max(canvas.contentSize.height - canvas.bounds.height, 0)
                 canvas.setContentOffset(
-                    CGPoint(x: canvas.contentOffset.x, y: min((old.size.height + Paper.gap) * scale, bottom)), animated: true)
+                    CGPoint(x: canvas.contentOffset.x, y: min((old.size.height + Paper.gap) * scale, bottom)), animated: false)
             }
         }
 
@@ -306,6 +308,7 @@ struct NoteCanvas: UIViewRepresentable {
             shapeTap.addTarget(self, action: #selector(shapeTapped))
             shapeTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             shapeTap.cancelsTouchesInView = false
+            shapeTap.delegate = self
             canvas.addGestureRecognizer(shapeTap)
             // Otherwise a palm that lands first keeps the Pencil's touches away from it.
             hold.requiresExclusiveTouchType = false
@@ -371,6 +374,8 @@ struct NoteCanvas: UIViewRepresentable {
         /// Remembers the text here, because the finger may have left the handle once the drag is recognized.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             let point = touch.location(in: layer)
+            if gesture == shapeTap { return true }
+            if gesture == lasso, gesture.numberOfTouches == 0 { lassoStart = point }
             // Beside the texts a single tap then does not have to wait for a second one.
             if gesture == doubleTap { return text(at: point) != nil }
             if gesture == closingTap {
@@ -434,11 +439,19 @@ struct NoteCanvas: UIViewRepresentable {
             showMenu(at: CGPoint(x: frame.midX, y: frame.minY))
         }
 
-        @objc private func shapeTapped() {
+        @objc private func shapeTapped() { _ = pickShape(at: shapeTap.location(in: layer)) }
+
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard gesture == shapeTap, let canvas = layer.superview as? PKCanvasView else { return true }
             let point = shapeTap.location(in: layer)
             // Those have their own taps.
-            guard picked == nil, tape(at: point) == nil, text(at: point) == nil else { return }
-            _ = pickShape(at: point)
+            guard picked == nil, tape(at: point) == nil, text(at: point) == nil else { return false }
+            return !canvas.drawing.shape(at: point, within: 16 / canvas.zoomScale).isEmpty
+        }
+
+        /// On a shape the canvas must not open its own menu.
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            gesture == shapeTap && other is UITapGestureRecognizer
         }
 
         /// Picks the shape at a point, to be moved and resized.
@@ -964,7 +977,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         @objc private func lassoMoved() {
             if isTaping { return placeTape() }
-            if !isLassoing, !isShaping { return selectText() }
+            if !isLassoing, !isShaping, !isWriting { return selectText() }
             var point = lasso.location(in: layer)
             if isShaping {
                 point.x = min(max(point.x, 0), parent.pageSize.width)
@@ -973,7 +986,7 @@ struct NoteCanvas: UIViewRepresentable {
             var distance = lasso.translation(in: layer)
             if lasso.state == .began {
                 menu.dismissMenu()
-                let start = CGPoint(x: point.x - distance.x, y: point.y - distance.y)
+                let start = lassoStart
                 resizesPicked = isOnPickedHandle(start)
                 if let picked, hasPicked, resizesPicked || picked.area.contains(start), let ink = pickedInk {
                     let format = UIGraphicsImageRendererFormat()
