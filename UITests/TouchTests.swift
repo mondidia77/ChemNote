@@ -344,6 +344,16 @@ final class TouchTests: XCTestCase {
         charge.tap()
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
         shoot("s3 corrected")
+        app.buttons["원자 9, C"].firstMatch.tap()
+        let attach = app.buttons["묶음 붙이기"].firstMatch
+        XCTAssertTrue(attach.waitForExistence(timeout: 5))
+        attach.tap()
+        let methyl = app.buttons["CH₃"].firstMatch
+        XCTAssertTrue(methyl.waitForExistence(timeout: 5))
+        shoot("s3 groups")
+        methyl.tap()
+        XCTAssertTrue(app.buttons["원자 12, C"].firstMatch.waitForExistence(timeout: 5))
+        shoot("s3 methyl added")
         app.buttons["노트에 넣기"].tap()
         XCTAssertTrue(app.staticTexts["구조식 확인"].waitForNonExistence(timeout: 5))
         shoot("s4 on the page")

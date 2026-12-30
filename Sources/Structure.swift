@@ -17,6 +17,12 @@ enum Chemistry {
     /// Nil when the text is not a molecule.
     static func read(_ smiles: String) -> Structure? { call("readSmiles", [smiles]) }
 
+    /// Nil when nothing was read or a bond has no atom.
+    static func read(_ reading: StructureReading) -> Structure? {
+        guard let json = try? JSONEncoder().encode(reading) else { return nil }
+        return call("readDrawing", [String(decoding: json, as: UTF8.self)])
+    }
+
     /// Nil when nothing would be left.
     static func change(_ structure: Structure, _ name: String, _ index: Int, _ value: Any = 0) -> Structure? {
         call("change", [structure.molfile, name, index, value])
@@ -35,9 +41,9 @@ extension Structure {
         atoms.filter(\.hasTooManyBonds).map { "\($0.label) 원자의 결합이 \($0.bonds)개로 너무 많습니다." }
     }
 
-    /// Carbon is only a corner, unless something about it has to be seen.
+    /// Carbon is only a corner, unless something about it has to be seen. At an end it is written, such as CH₃.
     private func isWritten(_ index: Int) -> Bool {
-        atoms[index].label != "C" || atoms[index].charge != 0 || !bonds.contains { $0.from == index || $0.to == index }
+        atoms[index].label != "C" || atoms[index].charge != 0 || bonds.filter { $0.from == index || $0.to == index }.count < 2
     }
 
     /// Draws into the current context.
@@ -143,6 +149,11 @@ struct StructureView: View {
 
     private let fontSize: CGFloat = 32
     private let symbols = ["C", "N", "O", "S", "P", "F", "Cl", "Br", "I", "B", "Si", "H"]
+    /// As SMILES that begin with the atom that gets the bond.
+    private let groups = [
+        ("CH₃", "C"), ("C₂H₅", "CC"), ("OH", "O"), ("OCH₃", "OC"), ("NH₂", "N"), ("NO₂", "[N+](=O)[O-]"), ("CN", "C#N"),
+        ("CHO", "C=O"), ("COOH", "C(=O)O"), ("CF₃", "C(F)(F)F"), ("C₆H₅", "c1ccccc1")
+    ]
     private var structure: Structure { steps[steps.count - 1] }
 
     init(draft: StructureDraft, onInsert: @escaping (Structure) -> Void) {
@@ -257,13 +268,20 @@ struct StructureView: View {
                 Menu("원소 바꾸기") {
                     ForEach(symbols, id: \.self) { symbol in Button(symbol) { change("element", index, symbol) } }
                 }
+                groupMenu("묶음으로 바꾸기", "replace", index)
+                groupMenu("묶음 붙이기", "attach", index)
                 Button("전하 +1") { change("charge", index, 1) }
                 Button("전하 −1") { change("charge", index, -1) }
-                Button("탄소 붙이기") { change("attach", index) }
                 Button("다른 원자와 잇기") { connecting = index }
                 Button("원자 삭제", role: .destructive) { change("removeAtom", index) }
             } label: { target(36) }
                 .accessibilityLabel(name)
+        }
+    }
+
+    private func groupMenu(_ title: String, _ name: String, _ index: Int) -> some View {
+        Menu(title) {
+            ForEach(groups, id: \.0) { group in Button(group.0) { change(name, index, group.1) } }
         }
     }
 

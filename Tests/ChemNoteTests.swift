@@ -61,7 +61,11 @@ final class ChemNoteTests: XCTestCase {
         let phenol = try XCTUnwrap(Chemistry.read("Oc1ccccc1"))
         XCTAssertEqual(Chemistry.change(phenol, "element", 0, "N")?.atoms[0].hydrogens, 2)
         XCTAssertEqual(Chemistry.change(phenol, "charge", 0, -1)?.atoms[0].charge, -1)
-        XCTAssertEqual(Chemistry.change(phenol, "attach", 4)?.atoms.count, 8)
+        XCTAssertEqual(Chemistry.change(phenol, "attach", 4, "C")?.atoms.count, 8)
+        // Replaces OH, without a warning about the N.
+        let nitrobenzene = try XCTUnwrap(Chemistry.change(phenol, "replace", 0, "[N+](=O)[O-]"))
+        XCTAssertEqual(nitrobenzene.atoms.map(\.label).sorted(), ["C", "C", "C", "C", "C", "C", "N", "O", "O"])
+        XCTAssertEqual(nitrobenzene.warnings, [])
         XCTAssertEqual(Chemistry.change(phenol, "removeAtom", 0)?.atoms.count, 6)
         XCTAssertEqual(Chemistry.change(phenol, "removeBond", 0)?.bonds.count, 6)
         XCTAssertEqual(Chemistry.change(phenol, "connect", 0, 3)?.bonds.count, 8)
@@ -81,10 +85,43 @@ final class ChemNoteTests: XCTestCase {
     }
 
     func testReadsStructureAnswers() throws {
-        let answer = #"{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"smiles\":\"CO\",\"uncertain\":[\"O\"]}"}]}"#
-        let reading: StructureReading = try parseAnswer(Data(answer.utf8), from: .claude)
-        XCTAssertEqual(reading.smiles, "CO")
+        // Caffeine as it was drawn on the iPad, where it had been read as another molecule with the same atoms.
+        let drawn: [(String, Double, Double)] = [
+            ("N", 340, 680), ("C", 410, 550), ("O", 395, 450), ("C", 540, 645), ("C", 540, 760), ("N", 450, 830), ("C", 350, 790),
+            ("O", 247, 893), ("C", 255, 540), ("C", 442, 1040), ("N", 645, 580), ("C", 775, 645), ("N", 660, 785), ("C", 750, 460)
+        ]
+        let lines = [
+            (1, 2, 1), (2, 3, 2), (2, 4, 1), (4, 5, 2), (5, 6, 1), (6, 7, 1), (7, 1, 1), (7, 8, 2), (1, 9, 1), (6, 10, 1), (4, 11, 1),
+            (11, 12, 1), (12, 13, 2), (13, 5, 1), (11, 14, 1)
+        ]
+        let atoms = drawn.enumerated().map { StructureReading.Atom(id: $0 + 1, element: $1.0, charge: 0, x: $1.1, y: $1.2) }
+        let bonds = lines.map { StructureReading.Bond(from: $0.0, to: $0.1, order: $0.2, wedge: 0) }
+        let text = String(decoding: try JSONEncoder().encode(StructureReading(atoms: atoms, bonds: bonds, uncertain: ["O"])), as: UTF8.self)
+        let answer = try JSONSerialization.data(withJSONObject: [
+            "stop_reason": "end_turn", "content": [["type": "text", "text": text]]
+        ] as [String: Any])
+        let reading: StructureReading = try parseAnswer(answer, from: .claude)
         XCTAssertEqual(reading.uncertain, ["O"])
+        let caffeine = try XCTUnwrap(Chemistry.read(reading))
+        XCTAssertEqual(caffeine.bonds.map { [$0.from + 1, $0.to + 1, $0.order] }, lines.map { [$0.0, $0.1, $0.2] })
+        XCTAssertEqual(caffeine.warnings, [])
+        // Turned like the handwriting: the first methyl to the left of the other one, the lower O below the upper one.
+        XCTAssertLessThan(caffeine.atoms[8].x, caffeine.atoms[13].x)
+        XCTAssertGreaterThan(caffeine.atoms[7].y, caffeine.atoms[2].y)
+        let size = caffeine.size(fontSize: 32)
+        let shot = XCTAttachment(image: UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            caffeine.draw(in: CGRect(origin: .zero, size: size), fontSize: 32)
+        })
+        shot.name = "s0 drawn caffeine"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        // Nothing is guessed from an empty list, a missing atom or a placeholder.
+        XCTAssertNil(Chemistry.read(StructureReading(atoms: [], bonds: [], uncertain: [])))
+        XCTAssertNil(Chemistry.read(StructureReading(atoms: atoms, bonds: [.init(from: 1, to: 99, order: 1, wedge: 0)], uncertain: [])))
+        XCTAssertNil(Chemistry.read(StructureReading(atoms: [.init(id: 1, element: "R", charge: 0, x: 0, y: 0)], bonds: [], uncertain: [])))
     }
 
     func testReportsRefusalsAndServerErrors() {

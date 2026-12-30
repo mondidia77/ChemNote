@@ -16,9 +16,12 @@ struct Handoff: Identifiable {
         handwriting = png
         let ink = UIImage(data: png) ?? UIImage()
         let structure = """
-        선 아래의 손으로 그린 구조식을 SMILES로 옮겨 주세요. 꼭짓점과 선의 끝은 탄소입니다.
-        틀린 곳도 고치지 말고, 설명 없이 SMILES만 코드 블록 하나로 답해 주세요.
-        읽을 수 없으면 추측하지 말고 빈 코드 블록으로 답해 주세요.
+        선 아래의 손으로 그린 구조식을 원자와 결합의 목록으로 옮겨 주세요. 꼭짓점과 선의 끝은 탄소입니다.
+        먼저 원자를 모두 적고, 그려진 선을 하나씩 따라가며 양 끝 원자의 id를 적으세요. CH₃, OH 등은 원자로 풀고 수소는 빼세요.
+        x, y는 그림에서의 위치(오른쪽·아래로 커짐), order는 1·2·3, wedge는 채운 쐐기 1, 점선 쐐기 -1, 나머지 0(뾰족한 쪽이 from)입니다.
+        틀린 곳도 고치거나 유명한 물질로 바꾸지 말고, 설명 없이 이 모양의 JSON만 코드 블록 하나로 답해 주세요.
+        {"atoms":[{"id":1,"element":"N","charge":0,"x":120,"y":340}],"bonds":[{"from":1,"to":2,"order":1,"wedge":0}],"uncertain":[]}
+        확신이 없는 곳은 uncertain에 짧게 적고, 읽을 수 없으면 추측하지 말고 atoms를 비워 주세요.
         """
         let words = """
         선 아래의 손글씨를 쓴 그대로 텍스트로 옮겨 주세요. 한국어, 영어, 화학식이 있을 수 있습니다.
@@ -27,16 +30,19 @@ struct Handoff: Identifiable {
         """
         let text = (isStructure ? structure : words) as NSString
         let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 34), .foregroundColor: UIColor.black]
-        let page = CGSize(width: max(ink.size.width, 1600), height: ink.size.height + 260)
+        let width = max(ink.size.width, 1600)
+        let room = CGSize(width: width - 80, height: .greatestFiniteMagnitude)
+        let line = 50 + ceil(text.boundingRect(with: room, options: .usesLineFragmentOrigin, attributes: attributes, context: nil).height)
+        let page = CGSize(width: width, height: ink.size.height + line + 30)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         image = UIGraphicsImageRenderer(size: page, format: format).pngData { context in
             UIColor.white.setFill()
             context.fill(CGRect(origin: .zero, size: page))
-            text.draw(in: CGRect(x: 40, y: 30, width: page.width - 80, height: 190), withAttributes: attributes)
+            text.draw(in: CGRect(x: 40, y: 30, width: page.width - 80, height: line - 40), withAttributes: attributes)
             UIColor.black.setFill()
-            context.fill(CGRect(x: 40, y: 230, width: page.width - 80, height: 3))
-            ink.draw(at: CGPoint(x: 0, y: 260))
+            context.fill(CGRect(x: 40, y: line, width: page.width - 80, height: 3))
+            ink.draw(at: CGPoint(x: 0, y: line + 30))
         }
     }
 

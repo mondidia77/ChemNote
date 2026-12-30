@@ -40,40 +40,110 @@ function readSmiles(smiles) {
   return describe(Molecule.fromSmiles(smiles));
 }
 
-/** The direction with the most room around an atom. */
-function freeAngle(m, atom) {
-  const angles = [];
+/** Turns a clean drawing the way the atoms were before. Atoms without an old place, at the end, are ignored. */
+function turnLike(m, places) {
+  const middle = points => points.reduce((sum, p) => ({ x: sum.x + p.x / points.length, y: sum.y + p.y / points.length }), { x: 0, y: 0 });
+  const now = places.map((_, i) => ({ x: m.getAtomX(i), y: m.getAtomY(i) }));
+  const [a, b] = [middle(now), middle(places)];
+  const fit = mirror => {
+    let cos = 0, sin = 0;
+    now.forEach((p, i) => {
+      const x = mirror * (p.x - a.x), y = p.y - a.y, u = places[i].x - b.x, v = places[i].y - b.y;
+      cos += x * u + y * v;
+      sin += x * v - y * u;
+    });
+    return { mirror, angle: Math.atan2(sin, cos), size: Math.hypot(cos, sin) };
+  };
+  const [plain, mirrored] = [fit(1), fit(-1)];
+  // Symmetrical molecules fit both ways.
+  const best = mirrored.size > plain.size * 1.01 ? mirrored : plain;
+  const turn = (mirror, angle) => {
+    for (let i = 0; i < m.getAllAtoms(); i++) {
+      const x = mirror * m.getAtomX(i), y = m.getAtomY(i);
+      m.setAtomX(i, x * Math.cos(angle) - y * Math.sin(angle));
+      m.setAtomY(i, x * Math.sin(angle) + y * Math.cos(angle));
+    }
+  };
+  turn(best.mirror, best.angle);
+  // Handwriting is never straight: most bonds go to a multiple of 30 degrees.
+  let cos = 0, sin = 0;
   for (let i = 0; i < m.getAllBonds(); i++) {
-    const ends = [m.getBondAtom(0, i), m.getBondAtom(1, i)];
-    if (!ends.includes(atom)) continue;
-    const other = ends[0] === atom ? ends[1] : ends[0];
-    angles.push(Math.atan2(m.getAtomY(other) - m.getAtomY(atom), m.getAtomX(other) - m.getAtomX(atom)));
+    const from = m.getBondAtom(0, i), to = m.getBondAtom(1, i);
+    const angle = 12 * Math.atan2(m.getAtomY(to) - m.getAtomY(from), m.getAtomX(to) - m.getAtomX(from));
+    cos += Math.cos(angle);
+    sin += Math.sin(angle);
+    if (best.mirror > 0) continue;
+    // Seen from behind, up is down.
+    const type = m.getBondType(i);
+    if (type === Molecule.cBondTypeUp) m.setBondType(i, Molecule.cBondTypeDown);
+    if (type === Molecule.cBondTypeDown) m.setBondType(i, Molecule.cBondTypeUp);
   }
-  if (!angles.length) return 0;
-  if (angles.length === 1) return angles[0] + 2 * Math.PI / 3;
-  angles.sort((a, b) => a - b);
-  let best = { gap: 0, angle: 0 };
-  angles.forEach((angle, i) => {
-    const gap = (i + 1 < angles.length ? angles[i + 1] : angles[0] + 2 * Math.PI) - angle;
-    if (gap > best.gap) best = { gap, angle: angle + gap / 2 };
-  });
-  return best.angle;
+  turn(1, -Math.atan2(sin, cos) / 12);
+}
+
+/** Draws the molecule anew, turned as it was. Only the first atoms, as many as given, had a place. */
+function redraw(m, count) {
+  const places = [];
+  for (let i = 0; i < count; i++) places.push({ x: m.getAtomX(i), y: m.getAtomY(i) });
+  m.ensureHelperArrays(Molecule.cHelperParities);
+  m.inventCoordinates();
+  turnLike(m, places);
+}
+
+/** Atoms and bonds as they were seen in the handwriting. */
+function readDrawing(json) {
+  const { atoms, bonds } = JSON.parse(json);
+  const m = new Molecule(atoms.length, bonds.length), index = {};
+  for (const { id, element, charge, x, y } of atoms) {
+    const number = Molecule.getAtomicNoFromLabel(element);
+    // Not an element, or a number that is used twice.
+    if (number < 1 || number > 118 || id in index) return null;
+    const atom = index[id] = m.addAtom(number);
+    m.setAtomCharge(atom, charge);
+    m.setAtomX(atom, x);
+    m.setAtomY(atom, y);
+  }
+  for (const { from, to, order, wedge } of bonds) {
+    if (!(from in index) || !(to in index) || from === to || ![1, 2, 3].includes(order)) return null;
+    const type = order > 1 || !wedge ? bondTypes[order - 1] : wedge > 0 ? Molecule.cBondTypeUp : Molecule.cBondTypeDown;
+    m.setBondType(m.addBond(index[from], index[to]), type);
+  }
+  redraw(m, atoms.length);
+  return describe(m);
+}
+
+const bondTypes = [Molecule.cBondTypeSingle, Molecule.cBondTypeDouble, Molecule.cBondTypeTriple];
+
+function addGroup(m, group) {
+  const start = m.getAllAtoms();
+  m.addMolecule(Molecule.fromSmiles(group));
+  // The N of a nitro group counts as a radical while its bond is missing.
+  m.setAtomRadical(start, 0);
 }
 
 const changes = {
   element: (m, atom, symbol) => m.setAtomicNo(atom, Molecule.getAtomicNoFromLabel(symbol)),
   charge: (m, atom, by) => m.setAtomCharge(atom, m.getAtomCharge(atom) + by),
-  attach: (m, atom) => {
-    const angle = freeAngle(m, atom), length = m.getAllBonds() ? m.getAverageBondLength() : 1;
-    const added = m.addAtom(6);
-    m.setAtomX(added, m.getAtomX(atom) + length * Math.cos(angle));
-    m.setAtomY(added, m.getAtomY(atom) + length * Math.sin(angle));
-    m.addBond(atom, added);
+  // Groups are SMILES that begin with the atom that gets the bond.
+  attach: (m, atom, group) => {
+    const count = m.getAllAtoms();
+    addGroup(m, group);
+    m.addBond(atom, count);
+    redraw(m, count);
+  },
+  replace: (m, atom, group) => {
+    const count = m.getAllAtoms();
+    addGroup(m, group);
+    for (let i = 0; i < m.getAllBonds(); i++) {
+      for (const end of [0, 1]) if (m.getBondAtom(end, i) === atom) m.setBondAtom(end, i, count);
+    }
+    m.deleteAtom(atom);
+    redraw(m, count - 1);
   },
   connect: (m, atom, other) => m.addBond(atom, other),
   removeAtom: (m, atom) => m.deleteAtom(atom),
   order: (m, bond, order) =>
-    m.setBondType(bond, [Molecule.cBondTypeSingle, Molecule.cBondTypeDouble, Molecule.cBondTypeTriple][order - 1]),
+    m.setBondType(bond, bondTypes[order - 1]),
   removeBond: (m, bond) => m.deleteBond(bond),
 };
 

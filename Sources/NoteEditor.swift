@@ -148,9 +148,12 @@ struct NoteEditor: View {
             PagesView(note: note, onArrange: { order in updatePage { $0.arrangePages(order) } }, onOpen: showPage)
         }
         .sheet(item: $handoff, onDismiss: {
-            guard let (handoff, smiles) = handedBack else { return }
+            guard let (handoff, answer) = handedBack else { return }
             handedBack = nil
-            check(StructureReading(smiles: smiles, uncertain: []), png: handoff.handwriting, area: handoff.area)
+            let reading = try? JSONDecoder().decode(StructureReading.self, from: Data(answer.utf8))
+            // Some answer with SMILES anyway.
+            let structure = reading.map { Chemistry.read($0) } ?? Chemistry.read(answer)
+            check(structure, uncertain: reading?.uncertain ?? [], png: handoff.handwriting, area: handoff.area)
         }) { handoff in
             HandoffView(handoff: handoff) {
                 if handoff.isStructure { return handedBack = (handoff, $0) }
@@ -339,7 +342,8 @@ struct NoteEditor: View {
             Task {
                 defer { busy = false }
                 do {
-                    check(try await recognizeStructure(png: png, using: provider), png: png, area: ink.bounds)
+                    let reading = try await recognizeStructure(png: png, using: provider)
+                    check(Chemistry.read(reading), uncertain: reading.uncertain, png: png, area: ink.bounds)
                 } catch {
                     self.error = error.localizedDescription
                 }
@@ -350,13 +354,12 @@ struct NoteEditor: View {
     }
 
     /// Opens what was read for the user to compare. The handwriting stays as it is.
-    private func check(_ reading: StructureReading, png: Data, area: CGRect) {
-        let smiles = reading.smiles.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !smiles.isEmpty, let structure = Chemistry.read(smiles) else {
-            error = (["구조식을 읽지 못했습니다. 필기는 그대로 있습니다."] + reading.uncertain).joined(separator: "\n")
+    private func check(_ structure: Structure?, uncertain: [String], png: Data, area: CGRect) {
+        guard let structure else {
+            error = (["구조식을 읽지 못했습니다. 필기는 그대로 있습니다."] + uncertain).joined(separator: "\n")
             return
         }
-        draft = StructureDraft(handwriting: png, area: area, structure: structure, uncertain: reading.uncertain)
+        draft = StructureDraft(handwriting: png, area: area, structure: structure, uncertain: uncertain)
     }
 
     private func insert(_ structure: Structure, below area: CGRect) {
