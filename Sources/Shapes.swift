@@ -7,10 +7,27 @@ struct CleanShape {
     /// Sharp corners at the points, or a smooth curve through them.
     var hasCorners = true
 
-    /// Where to draw it when it was found at another place than the stroke with these points.
-    func moved(onto points: [CGPoint]) -> CleanShape {
-        let (here, there) = (bounds(self.points), bounds(points))
-        return applying(CGAffineTransform(translationX: there.midX - here.midX, y: there.midY - here.midY))
+    /// The shape after the tip, which rested at `held`, was dragged to `tip`. Nil when nothing would be left of it.
+    /// The end of a line or arrow follows the tip, and anything else keeps its proportions.
+    func resized(from held: CGPoint, to tip: CGPoint) -> CleanShape? {
+        let start = points[0]
+        if points.count == 2 {
+            return distance(start, tip) < 10 ? nil : CleanShape(points: [start, level(from: start, to: tip)])
+        }
+        if points.count == 5, points[1] == points[3] {
+            // It was held at the end of the head, not at its tip.
+            let end = CGPoint(x: points[1].x + tip.x - held.x, y: points[1].y + tip.y - held.y)
+            guard distance(start, end) >= 10 else { return nil }
+            return CleanShape(arrowFrom: start, to: end, head: min(distance(points[1], points[2]), distance(start, end) / 2))
+        }
+        let box = bounds(points)
+        let isClosed = !hasCorners || start == points[points.count - 1]
+        let center = isClosed ? CGPoint(x: box.midX, y: box.midY) : start
+        guard distance(center, held) > 1 else { return nil }
+        let scale = distance(center, tip) / distance(center, held)
+        guard scale * hypot(box.width, box.height) >= 10 else { return nil }
+        return applying(CGAffineTransform(translationX: center.x, y: center.y).scaledBy(x: scale, y: scale)
+            .translatedBy(x: -center.x, y: -center.y))
     }
 
     func applying(_ transform: CGAffineTransform) -> CleanShape {
@@ -80,13 +97,28 @@ private func arrow(_ corners: [CGPoint]) -> CleanShape? {
     let back = atan2(start.y - tip.y, start.x - tip.x)
     let angles = [corners[2], corners[4]].map { remainder(atan2($0.y - tip.y, $0.x - tip.x) - back, 2 * .pi) }
     guard angles[0] * angles[1] < 0, angles.allSatisfy({ abs($0) < 1.4 }) else { return nil }
-    let end = level(from: start, to: tip)
-    let shaft = atan2(start.y - end.y, start.x - end.x)
-    let head = (sides[0] + sides[1]) / 2
-    func side(_ angle: CGFloat) -> CGPoint {
-        CGPoint(x: end.x + head * cos(shaft + angle), y: end.y + head * sin(shaft + angle))
+    return CleanShape(arrowFrom: start, to: tip, head: (sides[0] + sides[1]) / 2)
+}
+
+private extension CleanShape {
+    init(arrowFrom start: CGPoint, to tip: CGPoint, head: CGFloat) {
+        let end = level(from: start, to: tip)
+        let shaft = atan2(start.y - end.y, start.x - end.x)
+        func side(_ angle: CGFloat) -> CGPoint {
+            CGPoint(x: end.x + head * cos(shaft + angle), y: end.y + head * sin(shaft + angle))
+        }
+        self.init(points: [start, end, side(0.5), end, side(-0.5)])
     }
-    return CleanShape(points: [start, end, side(0.5), end, side(-0.5)])
+}
+
+/// A shape that was noticed while its stroke is still being drawn, in the coordinates of the touches.
+struct HeldShape {
+    let shape: CleanShape
+    /// Where the stroke began, and where the tip rested.
+    let start: CGPoint
+    let held: CGPoint
+    /// Set once the tip is dragged on.
+    var resized: CleanShape?
 }
 
 private func closedShape(_ points: [CGPoint], box: CGRect, size: CGFloat) -> CleanShape? {
@@ -212,7 +244,8 @@ private func evenly(_ raw: [CGPoint]) -> [CGPoint] {
 private func level(from start: CGPoint, to end: CGPoint) -> CGPoint {
     let angle = atan2(end.y - start.y, end.x - start.x)
     let off = remainder(angle, .pi / 2)
-    guard abs(off) < 0.07 else { return end }
+    // About 7 degrees. The bonds of a chain are 30 degrees off.
+    guard abs(off) < 0.12 else { return end }
     let length = distance(start, end)
     return CGPoint(x: start.x + length * cos(angle - off), y: start.y + length * sin(angle - off))
 }

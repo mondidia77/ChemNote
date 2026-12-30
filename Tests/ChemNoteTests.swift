@@ -389,6 +389,29 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertNil(cleanShape((0..<60).map { CGPoint(x: 100 * cos(CGFloat($0) * 0.05), y: 100 * sin(CGFloat($0) * 0.05)) }))
         XCTAssertNil(cleanShape([CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 0), CGPoint(x: 10, y: 1)]))
 
+        // Dragging on after the hold: a line follows the tip and snaps to level and upright, but not in between.
+        func end(_ x: CGFloat, _ y: CGFloat) -> CGPoint? {
+            line.resized(from: line.points[1], to: CGPoint(x: line.points[0].x + x, y: line.points[0].y + y))?.points.last
+        }
+        XCTAssertEqual(try XCTUnwrap(end(500, 50)).y, line.points[0].y, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(end(-20, 300)).x, line.points[0].x, accuracy: 0.01)
+        XCTAssertEqual(end(200, 100), CGPoint(x: line.points[0].x + 200, y: line.points[0].y + 100))
+        XCTAssertNil(end(2, 2))
+        // An arrow gets longer, with the same head.
+        let longer = try XCTUnwrap(arrow.resized(from: arrow.points[4], to: CGPoint(x: arrow.points[4].x + 100, y: arrow.points[4].y)))
+        XCTAssertEqual(longer.points[0], arrow.points[0])
+        XCTAssertEqual(longer.points[1].x, arrow.points[1].x + 100, accuracy: 0.01)
+        XCTAssertEqual(longer.points[1].x - longer.points[2].x, arrow.points[1].x - arrow.points[2].x, accuracy: 0.01)
+        // A ring grows around its center.
+        let (corner, opposite) = (benzene.points[0], benzene.points[3])
+        let middle = CGPoint(x: (corner.x + opposite.x) / 2, y: (corner.y + opposite.y) / 2)
+        let double = try XCTUnwrap(benzene.resized(
+            from: corner, to: CGPoint(x: 2 * corner.x - middle.x, y: 2 * corner.y - middle.y)))
+        for (old, new) in zip(benzene.points, double.points) {
+            XCTAssertEqual(new.x - middle.x, 2 * (old.x - middle.x), accuracy: 0.1)
+            XCTAssertEqual(new.y - middle.y, 2 * (old.y - middle.y), accuracy: 0.1)
+        }
+
         // The drawn stroke reaches the corners.
         let stroke = benzene.stroke(with: PKInkingTool(.pen, color: .black, width: 3))
         for corner in benzene.points {
@@ -483,11 +506,12 @@ final class ChemNoteTests: XCTestCase {
         defer { window.isHidden = true }
         let places = (0...30).map { CGPoint(x: 100 + CGFloat($0) * 10, y: 300 + CGFloat($0) * 0.4) }
         /// A stroke that took 0.3 seconds, the way PencilKit reports it.
-        func draw(rest: TimeInterval, noticed: Bool = false) {
+        func draw(rest: TimeInterval, noticed: Bool = false, dragged: CGPoint? = nil) {
             coordinator.canvasViewDidBeginUsingTool(canvas)
             // Touches that report another place than the ink must not move the shape there.
             if noticed { XCTAssertTrue(hold.onHold(places.map { CGPoint(x: $0.x + 500, y: $0.y + 900) })) }
-            let points = places.enumerated().map { index, place in
+            if let dragged { hold.onMove(CGPoint(x: dragged.x + 500, y: dragged.y + 900)) }
+            let points = (places + (dragged.map { [$0] } ?? [])).enumerated().map { index, place in
                 PKStrokePoint(
                     location: place, timeOffset: Double(index) * 0.01, size: CGSize(width: 3, height: 3), opacity: 1, force: 1,
                     azimuth: 0, altitude: .pi / 2)
@@ -517,6 +541,13 @@ final class ChemNoteTests: XCTestCase {
         }
         canvas.undoManager?.undo()
         XCTAssertEqual(drops().map { $0 > 5 }, [true, false, true])
+        // Held, then dragged to another length, nearly upright.
+        draw(rest: 0, noticed: true, dragged: CGPoint(x: 110, y: 500))
+        let path = try XCTUnwrap(canvas.drawing.strokes.last?.path)
+        XCTAssertEqual(try XCTUnwrap(path.first).location.x, 100, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(path.first).location.y, 300, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(path.last).location.x, 100, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(path.last).location.y, 500, accuracy: 1)
     }
 
     func testShowsWhereTheEraserIs() throws {

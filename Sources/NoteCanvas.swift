@@ -175,7 +175,7 @@ struct NoteCanvas: UIViewRepresentable {
         /// Turns a drawing that ends with a pause into a clean shape.
         private let hold = HoldRecognizer()
         /// The stroke being drawn: when it began, the strokes from before it, its shape if a hold was noticed, and when it ended.
-        private var drawn: (began: Date, before: Set<Date>, shape: CleanShape?, lifted: Date?)?
+        private var drawn: (began: Date, before: Set<Date>, shape: HeldShape?, lifted: Date?)?
         /// The shape that will replace the stroke once it is finished.
         private let shapePreview = CAShapeLayer()
         /// Shows where the eraser is, also while the Pencil only hovers.
@@ -275,7 +275,7 @@ struct NoteCanvas: UIViewRepresentable {
             hold.onHold = { [weak self] in self?.straighten($0) ?? false }
             hold.onMove = { [weak self] in
                 self?.showEraser(at: $0)
-                if $0 == nil { self?.strokeLifted() }
+                if let tip = $0 { self?.resizeShape(to: tip) } else { self?.strokeLifted() }
             }
             shapePreview.fillColor = nil
             shapePreview.lineCap = .round
@@ -510,15 +510,30 @@ struct NoteCanvas: UIViewRepresentable {
         /// The canvas is left alone until the tip is lifted: with the Pencil it can undo changes made during a stroke.
         private func straighten(_ points: [CGPoint]) -> Bool {
             guard let canvas = layer.superview as? PKCanvasView, let tool = parent.tools.tool as? PKInkingTool,
-                  let shape = cleanShape(points) else { return false }
+                  let shape = cleanShape(points), let start = points.first, let held = points.last else { return false }
             if drawn == nil || drawn?.lifted != nil { strokeBegan(on: canvas) }
-            drawn?.shape = shape
+            drawn?.shape = HeldShape(shape: shape, start: start, held: held)
+            preview(shape)
+            shapePreview.strokeColor = tool.color.cgColor
+            // The width of the thinnest tools can hardly be seen.
+            shapePreview.lineWidth = max(tool.width, 2)
+            return true
+        }
+
+        private func preview(_ shape: CleanShape) {
             let path = CGMutablePath()
             path.addLines(between: shape.points)
             shapePreview.path = path
-            shapePreview.strokeColor = tool.color.cgColor
-            shapePreview.lineWidth = tool.width
-            return true
+        }
+
+        /// Dragging on after the hold changes the size of the shape.
+        private func resizeShape(to tip: CGPoint) {
+            guard let held = drawn?.shape, drawn?.lifted == nil, let canvas = layer.superview as? PKCanvasView else { return }
+            // A resting hand still trembles.
+            guard held.resized != nil || hypot(tip.x - held.held.x, tip.y - held.held.y) > 10 / canvas.zoomScale,
+                  let shape = held.shape.resized(from: held.held, to: tip) else { return }
+            drawn?.shape?.resized = shape
+            preview(shape)
         }
 
         private func strokeBegan(on canvas: PKCanvasView) {
@@ -557,8 +572,18 @@ struct NoteCanvas: UIViewRepresentable {
             let rest = restTime(of: strokes[index], until: lifted, radius: 8 / canvas.zoomScale)
             let rough = strokes[index]
             // From the stroke itself, because the coordinates of the touches can differ from those of the ink.
-            let noticed = drawn.shape?.applying(rough.transform.inverted())
-            guard noticed != nil || rest > 0.5, let shape = cleanShape(points) ?? noticed?.moved(onto: points) else {
+            // Both begin at the same place.
+            let toInk = rough.transform.inverted()
+            var shift = CGPoint.zero
+            if let begin = drawn.shape?.start.applying(toInk), let first = points.first {
+                shift = CGPoint(x: first.x - begin.x, y: first.y - begin.y)
+            }
+            func onInk(_ shape: CleanShape?) -> CleanShape? {
+                shape?.applying(toInk.concatenating(CGAffineTransform(translationX: shift.x, y: shift.y)))
+            }
+            // After a drag the stroke has a tail that does not belong to the shape.
+            let resized = onInk(drawn.shape?.resized)
+            guard drawn.shape != nil || rest > 0.5, let shape = resized ?? cleanShape(points) ?? onInk(drawn.shape?.shape) else {
                 ShapeLog.add(points, noticed: false, rest: rest, result: rest > 0.5 ? "모양 없음" : "멈춤 없음")
                 return
             }
@@ -570,10 +595,7 @@ struct NoteCanvas: UIViewRepresentable {
                 let isThere = canvas?.drawing.strokes.contains {
                     abs($0.path.creationDate.timeIntervalSince(clean.path.creationDate)) < 0.001
                 } == true
-                let shift: String = noticed.map { (shape: CleanShape) -> String in
-                    let away = shape.moved(onto: points)
-                    return " · 어긋남 \(Int(away.points[0].x - shape.points[0].x)), \(Int(away.points[0].y - shape.points[0].y))"
-                } ?? ""
+                let away = " · 어긋남 \(Int(shift.x)), \(Int(shift.y))" + (resized == nil ? "" : " · 크기 조절")
                 let turned = rough.transform.isIdentity ? "" : " · 변환 \(String(format: "%.2f", rough.transform.a))"
                 let kind: String = tool.inkType.rawValue.components(separatedBy: ".").last ?? ""
                 let width: CGFloat = clean.path.first?.size.width ?? 0
@@ -581,7 +603,7 @@ struct NoteCanvas: UIViewRepresentable {
                 let seen: String = self?.visibility(of: shape.applying(rough.transform), in: tool.color) ?? ""
                 let result: String = isThere ? "보정함" : "보정이 되돌려짐"
                 ShapeLog.add(
-                    points, noticed: drawn.shape != nil, rest: rest, result: "\(result) · \(look)\(shift)\(turned) · \(seen)")
+                    points, noticed: drawn.shape != nil, rest: rest, result: "\(result) · \(look)\(away)\(turned) · \(seen)")
             }
         }
 
