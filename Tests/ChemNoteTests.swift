@@ -588,13 +588,19 @@ final class ChemNoteTests: XCTestCase {
         for pen in ToolSettings.pens {
             let tool = PKInkingTool(pen.type, color: .black, width: pen.type.validWidthRange.lowerBound)
             let ink = PKDrawing(strokes: ShapeKind.line.shapes(at: CGPoint(x: 60, y: 20), size: 100, on: page).map { $0.stroke(with: tool) })
-            let picture = try XCTUnwrap(ink.image(from: CGRect(x: 0, y: 0, width: 120, height: 40), scale: 2).cgImage)
-            var bytes = [UInt8](repeating: 0, count: 240 * 80 * 4)
+            let drawn = ink.ink(in: CGRect(x: 0, y: 0, width: 120, height: 40), scale: 2)
+            let shot = XCTAttachment(image: drawn)
+            shot.name = "w0 \(pen.name)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            let picture = try XCTUnwrap(drawn.cgImage)
             let context = try XCTUnwrap(CGContext(
-                data: &bytes, width: 240, height: 80, bitsPerComponent: 8, bytesPerRow: 960,
+                data: nil, width: 240, height: 80, bitsPerComponent: 8, bytesPerRow: 960,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             context.draw(picture, in: CGRect(x: 0, y: 0, width: 240, height: 80))
-            let shown = stride(from: 3, to: bytes.count, by: 4).filter { bytes[$0] > 60 }.count
+            // Kept by the context, a pointer to an array would only be valid during the call.
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            let shown = stride(from: 3, to: 240 * 80 * 4, by: 4).filter { bytes[$0] > 60 }.count
             XCTAssertGreaterThan(shown, 100, pen.name)
         }
     }
