@@ -135,6 +135,62 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(ToolSettings.self, from: JSONEncoder().encode(settings)), settings)
     }
 
+    func testPencilWritingOnTheEmptyPageStartsAText() throws {
+        let old = ToolSettings.load()
+        defer { old.save() }
+        var tools = ToolSettings()
+        tools.kind = .text
+        tools.save()
+        let store = NoteStore()
+        let id = store.add()
+        let note = try XCTUnwrap(store.notes.first { $0.id == id })
+        defer { store.delete(note) }
+        let scene = try XCTUnwrap(waitFor { UIApplication.shared.connectedScenes.first as? UIWindowScene })
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: NavigationStack { NoteEditor(note: store.binding(for: note)) })
+        window.makeKeyAndVisible()
+        let canvas = try XCTUnwrap(waitFor { self.find(PKCanvasView.self, in: window) })
+        let layer = try XCTUnwrap(waitFor { self.find(TextLayer.self, in: canvas) })
+        let coordinator = try XCTUnwrap(canvas.delegate as? NoteCanvas.Coordinator)
+        let interaction = try XCTUnwrap(layer.interactions.first { $0 is UIIndirectScribbleInteraction<NoteCanvas.Coordinator> })
+        XCTAssertFalse(canvas.drawingGestureRecognizer.isEnabled)
+
+        func element(at point: CGPoint) -> UUID? {
+            var found: [UUID] = []
+            coordinator.indirectScribbleInteraction(
+                interaction, requestElementsIn: CGRect(origin: point, size: CGSize(width: 30, height: 20))) { found = $0 }
+            return found.first
+        }
+        func write(_ text: String, at point: CGPoint) throws {
+            let target = try XCTUnwrap(element(at: point))
+            var input: UITextView?
+            coordinator.indirectScribbleInteraction(interaction, focusElementIfNeeded: target, referencePoint: point) {
+                input = $0 as? UITextView
+            }
+            try XCTUnwrap(input).insertText(text)
+        }
+        func texts() -> [String] { store.notes.first { $0.id == id }?.formulas.map(\.text) ?? [] }
+        try write("물", at: CGPoint(x: 100, y: 100))
+        // Beside the text that is being written it continues, far away it starts another one.
+        try write(" H", at: CGPoint(x: 160, y: 140))
+        XCTAssertEqual(texts(), ["물 H"])
+        try write("b", at: CGPoint(x: 100, y: 500))
+        XCTAssertEqual(texts(), ["물 H", "b"])
+        // Deleting everything removes a typed text.
+        let input = try XCTUnwrap(find(UITextView.self, in: layer))
+        input.deleteBackward()
+        input.resignFirstResponder()
+        XCTAssertEqual(texts(), ["물 H"])
+    }
+
+    func testHandsWritingToAnotherAppAndCleansTheAnswer() throws {
+        let png = sampleNote().drawing.png(of: CGRect(x: 0, y: 0, width: 100, height: 50))
+        let image = try XCTUnwrap(UIImage(data: Handoff(png: png, area: .zero).image))
+        XCTAssertEqual(image.size, CGSize(width: 1600, height: 1060))
+        XCTAssertEqual(Handoff.clean("```text\n물은 H₂O\n2H₂ + O₂\n```\n"), "물은 H₂O\n2H₂ + O₂")
+    }
+
     func testKeepsToolSettingsOfOlderVersions() throws {
         let old = #"{"kind":"pen","penType":"com.apple.ink.pencil","penColor":255,"penWidth":2,"highlighterColor":1,"highlighterWidth":0,"erasesStrokes":false}"#
         let settings = try XCTUnwrap(ToolSettings.decode(Data(old.utf8)))

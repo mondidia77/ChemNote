@@ -15,6 +15,8 @@ struct NoteEditor: View {
     @State private var pickingFont: Formula?
     @State private var box: CGRect?
     @State private var busy = false
+    @AppStorage("viaApp") private var viaApp = false
+    @State private var handoff: Handoff?
     @State private var showingSettings = false
     @State private var error: String?
 
@@ -45,7 +47,7 @@ struct NoteEditor: View {
                     ProgressView().accessibilityLabel("변환 중")
                 } else {
                     Button(selecting ? "취소" : "텍스트 변환") {
-                        if APIKey.load(for: provider) == nil {
+                        if !viaApp, APIKey.load(for: provider) == nil {
                             showingSettings = true
                         } else {
                             selecting.toggle()
@@ -61,6 +63,9 @@ struct NoteEditor: View {
             }
         }
         .sheet(isPresented: $showingSettings) { SettingsView() }
+        .sheet(item: $handoff) { handoff in
+            HandoffView(handoff: handoff) { note.formulas.append(Formula(text: $0, area: handoff.area)) }
+        }
         .onChange(of: tools) { old, new in
             if new.kind == .eraser, old.kind != .eraser { toolBeforeEraser = old.kind }
             new.save()
@@ -205,6 +210,10 @@ struct NoteEditor: View {
             return
         }
         let png = note.drawing.png(of: area)
+        if viaApp {
+            handoff = Handoff(png: png, area: area)
+            return
+        }
         busy = true
         Task {
             defer { busy = false }

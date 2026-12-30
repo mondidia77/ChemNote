@@ -113,7 +113,7 @@ struct NoteCanvas: UIViewRepresentable {
             canvas.tool = tools.tool
             context.coordinator.toolChanged()
         }
-        canvas.drawingGestureRecognizer.isEnabled = tools.kind != .text
+        context.coordinator.updateGestures()
         context.coordinator.showTexts()
     }
 
@@ -123,7 +123,7 @@ struct NoteCanvas: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate,
-        UIEditMenuInteractionDelegate, UITextViewDelegate {
+        UIEditMenuInteractionDelegate, UITextViewDelegate, UIIndirectScribbleInteractionDelegate {
         var parent: NoteCanvas
         var shownTools: ToolSettings?
         private var background: PDFBackground?
@@ -133,6 +133,8 @@ struct NoteCanvas: UIViewRepresentable {
         private let tap = UITapGestureRecognizer()
         private let doubleTap = UITapGestureRecognizer()
         private let pan = UIPanGestureRecognizer()
+        /// Ends typing. Only active while a text is edited.
+        private let closingTap = UITapGestureRecognizer()
         private lazy var menu = UIEditMenuInteraction(delegate: self)
         private var menuIsOpen = false
         /// The keyboard input for one text, and that text as it was before.
@@ -176,6 +178,11 @@ struct NoteCanvas: UIViewRepresentable {
             tap.require(toFail: doubleTap)
             doubleTap.numberOfTapsRequired = 2
             doubleTap.addTarget(self, action: #selector(doubleTapped))
+            doubleTap.delegate = self
+            closingTap.addTarget(self, action: #selector(closeKeyboard))
+            closingTap.delegate = self
+            layer.addGestureRecognizer(closingTap)
+            layer.addInteraction(UIIndirectScribbleInteraction(delegate: self))
             pan.addTarget(self, action: #selector(panned))
             pan.maximumNumberOfTouches = 1
             pan.delegate = self
@@ -193,21 +200,18 @@ struct NoteCanvas: UIViewRepresentable {
         private var isTyping: Bool { parent.tools.kind == .text }
 
         func toolChanged() {
-            setGestures(enabled: editing == nil)
-            guard let editing else { return }
-            DispatchQueue.main.async { editing.view.resignFirstResponder() }
+            guard editing != nil else { return }
+            DispatchQueue.main.async { self.closeKeyboard() }
         }
 
-        /// Also closes the keyboard or deselects when a touch lands beside the texts.
+        @objc private func closeKeyboard() {
+            editing?.view.resignFirstResponder()
+        }
+
+        /// Also deselects when a touch lands beside the texts.
         private func takesTouch(at point: CGPoint, isTouch: Bool) -> Bool {
-            if let editing {
-                if isTouch, !editing.view.frame.contains(point) {
-                    DispatchQueue.main.async { editing.view.resignFirstResponder() }
-                }
-                // Otherwise closing the keyboard would leave a dot of ink.
-                return true
-            }
-            if text(at: point) != nil { return true }
+            // While typing, touches beside the text end it or are handwriting for it.
+            if editing != nil || text(at: point) != nil { return true }
             if isTouch, parent.selected != nil {
                 DispatchQueue.main.async { self.parent.selected = nil }
             }
@@ -217,6 +221,14 @@ struct NoteCanvas: UIViewRepresentable {
 
         /// Remembers the text here, because the finger may have left the handle once the drag is recognized.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            let point = touch.location(in: layer)
+            // Beside the texts a single tap then does not have to wait for a second one.
+            if gesture == doubleTap { return text(at: point) != nil }
+            if gesture == closingTap {
+                guard let frame = editing?.view.frame else { return false }
+                // The dot of an i is a tap too, so near the text the Pencil always writes.
+                return !(touch.type == .pencil ? writingArea(around: frame) : frame).contains(point)
+            }
             // A second finger must not replace the text that is being dragged.
             if gesture.numberOfTouches == 0 { grabbed = text(at: touch.location(in: layer)) }
             // Beside the texts, which only the text tool allows here, a drag scrolls.
@@ -237,10 +249,7 @@ struct NoteCanvas: UIViewRepresentable {
         @objc private func tapped() {
             let point = tap.location(in: layer)
             let formula = text(at: point)?.formula
-            if isTyping {
-                if let formula { edit(formula.id) } else { type(at: point) }
-                return
-            }
+            if isTyping, formula == nil { type(at: point) }
             guard let formula, let frame = formula.layout?.frame else { return }
             parent.selected = formula.id
             menu.presentEditMenu(with: UIEditMenuConfiguration(
@@ -323,16 +332,59 @@ struct NoteCanvas: UIViewRepresentable {
             view.delegate = self
             layer.addSubview(view)
             editing = (view, before)
-            setGestures(enabled: false)
+            updateGestures()
             parent.selected = nil
             showTexts()
             view.becomeFirstResponder()
         }
 
-        private func setGestures(enabled: Bool) {
-            for gesture in [tap, pan] { gesture.isEnabled = enabled }
-            // Without it a single tap does not have to wait for a second one.
-            doubleTap.isEnabled = enabled && !isTyping
+        func updateGestures() {
+            for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
+            closingTap.isEnabled = editing != nil
+            // With the text tool the Pencil writes text, so only a finger moves texts.
+            pan.allowedTouchTypes = (isTyping ? [.direct, .indirectPointer] : [.direct, .indirectPointer, .pencil])
+                .map { NSNumber(value: $0.rawValue) } as [NSNumber]
+            (layer.superview as? PKCanvasView)?.drawingGestureRecognizer.isEnabled = editing == nil && !isTyping
+        }
+
+        // MARK: Handwriting turned into text by the system (Scribble)
+
+        /// Stands for the empty page, where writing starts a new text.
+        static let newText = UUID()
+
+        private func writingArea(around frame: CGRect) -> CGRect { frame.insetBy(dx: -100, dy: -80) }
+
+        func indirectScribbleInteraction(
+            _ interaction: any UIInteraction, requestElementsIn rect: CGRect, completion: @escaping ([UUID]) -> Void
+        ) {
+            if let editing, writingArea(around: editing.view.frame).intersects(rect) {
+                completion([editing.before.id])
+            } else if isTyping {
+                let written = parent.formulas.last { $0.layout?.frame.intersects(rect) == true }
+                completion([written?.id ?? Self.newText])
+            } else {
+                completion([])
+            }
+        }
+
+        func indirectScribbleInteraction(_ interaction: any UIInteraction, isElementFocused element: UUID) -> Bool {
+            editing?.before.id == element
+        }
+
+        func indirectScribbleInteraction(_ interaction: any UIInteraction, frameForElement element: UUID) -> CGRect {
+            if let editing, editing.before.id == element { return writingArea(around: editing.view.frame) }
+            return parent.formulas.first { $0.id == element }?.layout?.frame ?? layer.bounds
+        }
+
+        func indirectScribbleInteraction(
+            _ interaction: any UIInteraction, focusElementIfNeeded element: UUID, referencePoint: CGPoint,
+            completion: @escaping ((any UIResponder & UITextInput)?) -> Void
+        ) {
+            if editing?.before.id != element {
+                closeKeyboard()
+                if element == Self.newText { type(at: referencePoint) } else { edit(element) }
+            }
+            completion(editing?.view)
         }
 
         private func setText(_ text: String, of id: UUID) {
@@ -343,9 +395,10 @@ struct NoteCanvas: UIViewRepresentable {
         /// Saved while typing, so leaving the note cannot lose the change.
         func textViewDidChange(_ view: UITextView) {
             guard let editing else { return }
-            // An empty text could not be found on the page again.
-            let isBlank = view.text.allSatisfy(\.isWhitespace)
-            setText(isBlank ? editing.before.text : view.text, of: editing.before.id)
+            // An empty text could not be found on the page again. Typed text is removed then,
+            // converted text stays because its handwriting depends on it.
+            let keepsOld = editing.before.area != nil && view.text.allSatisfy(\.isWhitespace)
+            setText(keepsOld ? editing.before.text : view.text, of: editing.before.id)
             showTexts()
             revealCaret()
         }
@@ -353,7 +406,7 @@ struct NoteCanvas: UIViewRepresentable {
         func textViewDidEndEditing(_ view: UITextView) {
             view.removeFromSuperview()
             editing = nil
-            setGestures(enabled: true)
+            updateGestures()
             if parent.formulas.contains(where: \.isBlankTyping) { parent.formulas.removeAll(where: \.isBlankTyping) }
             showTexts()
         }

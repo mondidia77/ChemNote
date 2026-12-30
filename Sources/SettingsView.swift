@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("provider") private var provider = Provider.claude
+    @AppStorage("viaApp") private var viaApp = false
     @AppStorage("fingerDraws") private var fingerDraws = !UIPencilInteraction.prefersPencilOnlyDrawing
     @State private var key = ""
     @State private var saved: Set<Provider> = []
@@ -14,41 +15,52 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("인식 서비스", selection: $provider) {
-                        ForEach(Provider.allCases) { service in
-                            HStack {
-                                Text(service.name)
-                                Spacer()
-                                if saved.contains(service) {
-                                    Text("키 저장됨").foregroundStyle(.secondary)
-                                }
-                            }
-                            .tag(service)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
+                    Toggle("내 Claude·Gemini 앱으로 변환", isOn: $viaApp)
                 } header: {
-                    Text("인식 서비스")
+                    Text("변환 방법")
                 } footer: {
-                    Text(provider.notice)
+                    Text(viaApp
+                        ? "API 키 없이, 로그인해 둔 앱에 필기 이미지를 붙여넣고 답을 복사해 옵니다. 그 계정의 사용량과 약관이 적용됩니다."
+                        : "끄면 아래 API 키로 앱 안에서 바로 변환합니다.")
                 }
-                Section {
-                    SecureField(saved.contains(provider) ? "바꾸려면 새 키 입력" : provider.keyHint, text: $key)
-                        .onSubmit { saveKey() }
-                    Button("키 저장") { saveKey() }
-                        .disabled(trimmedKey.isEmpty)
-                    if saved.contains(provider) {
-                        Button("저장된 키 삭제", role: .destructive) {
-                            APIKey.delete(for: provider)
-                            refresh()
+                if !viaApp {
+                    Section {
+                        Picker("인식 서비스", selection: $provider) {
+                            ForEach(Provider.allCases) { service in
+                                HStack {
+                                    Text(service.name)
+                                    Spacer()
+                                    if saved.contains(service) {
+                                        Text("키 저장됨").foregroundStyle(.secondary)
+                                    }
+                                }
+                                .tag(service)
+                            }
                         }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    } header: {
+                        Text("인식 서비스")
+                    } footer: {
+                        Text(provider.notice)
                     }
-                    if let error { Text(error).foregroundStyle(.red) }
-                } header: {
-                    Text("\(provider.name) API 키")
-                } footer: {
-                    Text("키는 이 iPad의 키체인에만 저장됩니다.")
+                    Section {
+                        SecureField(saved.contains(provider) ? "바꾸려면 새 키 입력" : provider.keyHint, text: $key)
+                            .onSubmit { saveKey() }
+                        Button("키 저장") { saveKey() }
+                            .disabled(trimmedKey.isEmpty)
+                        if saved.contains(provider) {
+                            Button("저장된 키 삭제", role: .destructive) {
+                                APIKey.delete(for: provider)
+                                refresh()
+                            }
+                        }
+                        if let error { Text(error).foregroundStyle(.red) }
+                    } header: {
+                        Text("\(provider.name) API 키")
+                    } footer: {
+                        Text("키는 이 iPad의 키체인에만 저장됩니다.")
+                    }
                 }
                 Section {
                     Toggle("손가락으로 필기", isOn: $fingerDraws)

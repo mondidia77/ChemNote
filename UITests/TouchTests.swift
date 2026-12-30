@@ -175,8 +175,7 @@ final class TouchTests: XCTestCase {
         shoot("p4 typed")
         point(200, 200).tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
-        // With this tool one tap on a text continues it.
-        point(66, 100).tap()
+        point(66, 100).doubleTap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         keyboard.keys["o"].firstMatch.tap()
         point(200, 200).tap()
@@ -187,7 +186,17 @@ final class TouchTests: XCTestCase {
         point(200, 100).tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
 
-        app.buttons["펜"].firstMatch.tap()
+        // Typed and erased again, nothing left either: a tap starts a new text instead of opening the menu.
+        for _ in 1...2 {
+            point(66, 250).tap()
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            keyboard.keys["o"].firstMatch.tap()
+            keyboard.keys["delete"].firstMatch.tap()
+            point(200, 60).tap()
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        }
+
+        // The menu, and with it deleting, also works with the text tool.
         point(66, 100).tap()
         let delete = app.descendants(matching: .any)["삭제"].firstMatch
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
@@ -195,6 +204,50 @@ final class TouchTests: XCTestCase {
         shoot("p5 menu of a typed text")
         delete.tap()
         shoot("p6 deleted")
+    }
+
+    func testConvertsThroughAnotherApp() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note()), as: UTF8.self)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.staticTexts["새 노트"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        app.buttons["설정"].firstMatch.tap()
+        let toggle = app.switches["내 Claude·Gemini 앱으로 변환"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        if toggle.value as? String == "0" { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap() }
+        shoot("h1 settings")
+        XCTAssertEqual(toggle.value as? String, "1")
+        app.buttons["완료"].tap()
+
+        app.buttons["펜"].firstMatch.tap()
+        point(100, 200).press(forDuration: 0.05, thenDragTo: point(300, 220))
+        app.buttons["텍스트 변환"].tap()
+        point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
+        XCTAssertTrue(app.buttons["이미지 복사하고 Claude 열기"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["이미지 복사하고 Gemini 열기"].exists)
+        UIPasteboard.general.string = "```\nH₂O 물\n```"
+        shoot("h2 hand over")
+        let paste = app.buttons.matching(NSPredicate(format: "label IN %@", ["Paste", "붙여넣기"])).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertTrue(app.buttons["텍스트로 교체"].waitForExistence(timeout: 5))
+        shoot("h3 answer")
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "value == %@", "H₂O 물")).firstMatch.exists)
     }
 
     func testPicksAFont() throws {
