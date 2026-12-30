@@ -319,7 +319,7 @@ final class TouchTests: XCTestCase {
         let third = app.buttons["3페이지"].firstMatch
         XCTAssertTrue(third.waitForExistence(timeout: 5))
         shoot("o1 pages")
-        third.press(
+        third.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
             forDuration: 1, thenDragTo: app.buttons["1페이지"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)),
             withVelocity: .slow, thenHoldForDuration: 0.5)
         shoot("o2 arranged")
