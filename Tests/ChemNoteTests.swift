@@ -636,6 +636,17 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertTrue(larger.isShape)
         XCTAssertEqual(larger.renderBounds.width, 400, accuracy: 15)
         XCTAssertEqual(try XCTUnwrap(larger.path.first).size.width, try XCTUnwrap(box.path.first).size.width, accuracy: 0.1)
+
+        // Turned by 20 degrees it stays a shape. Turned back roughly, it is exactly level again.
+        let degree = CGFloat.pi / 180
+        XCTAssertEqual(levelTurn(20 * degree, from: 0), 20 * degree, accuracy: 0.0001)
+        XCTAssertEqual(levelTurn(-18 * degree, from: 20 * degree), -20 * degree, accuracy: 0.0001)
+        XCTAssertEqual(levelTurn(43 * degree, from: 0), 45 * degree, accuracy: 0.0001)
+        let turned = PKDrawing(strokes: [box.resized(by: CGAffineTransform(rotationAngle: 20 * degree))])
+        XCTAssertTrue(turned.strokes[0].isShape)
+        // The longest side can run either way.
+        let away = (turned.slant - PKDrawing(strokes: [box]).slant) / degree
+        XCTAssertEqual(away - (away / 90).rounded(.down) * 90, 20, accuracy: 0.5)
     }
 
     func testMakesShapesToPlace() throws {

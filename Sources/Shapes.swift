@@ -440,6 +440,13 @@ extension PKStroke {
     }
 }
 
+/// Close to a multiple of 15 degrees a line stops exactly there, so that it can be made level again.
+func levelTurn(_ angle: CGFloat, from slant: CGFloat) -> CGFloat {
+    let step = CGFloat.pi / 12
+    let level = ((slant + angle) / step).rounded() * step
+    return abs(slant + angle - level) < step / 5 ? level - slant : angle
+}
+
 extension PKDrawing {
     /// The corners and ends of all shapes, also where the lines of a drawn chain meet.
     var vertices: [CGPoint] {
@@ -448,6 +455,13 @@ extension PKDrawing {
             // Corners are there more than once.
             return zip(places, places.dropFirst()).filter { distance($0, $1) < 0.1 }.map { $0.0 }
         }
+    }
+
+    /// The direction of the longest straight line of the shapes, 0 for handwriting.
+    var slant: CGFloat {
+        let lines = strokes.filter(\.isShape).flatMap { zip($0.places, $0.places.dropFirst()) }
+        guard let longest = lines.max(by: { distance($0.0, $0.1) < distance($1.0, $1.1) }) else { return 0 }
+        return atan2(longest.1.y - longest.0.y, longest.1.x - longest.0.x)
     }
 
     /// Positions of the strokes of the topmost shape whose line or inside is at a point.

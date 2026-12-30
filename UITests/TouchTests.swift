@@ -655,6 +655,9 @@ final class TouchTests: XCTestCase {
         shoot("p2 placed and enlarged")
         place(800, 230).press(forDuration: 0.1, thenDragTo: place(400, 450))
         shoot("p3 moved")
+        // The handle at the bottom left turns it, here by about 45 degrees.
+        place(278, 570).press(forDuration: 0.1, thenDragTo: place(232, 459))
+        shoot("p3 turned")
         place(400, 450).tap()
         XCTAssertTrue(app.descendants(matching: .any)["캡처"].firstMatch.waitForExistence(timeout: 5))
         shoot("p4 menu")

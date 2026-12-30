@@ -175,9 +175,10 @@ struct NoteCanvas: UIViewRepresentable {
         /// What was picked with the lasso: positions in `drawing`, texts, and the area around them.
         /// `capture` is what the lasso went around. With nothing there, both are the same.
         private var picked: (strokes: [Int], texts: [UUID], area: CGRect, capture: CGRect, drawing: PKDrawing)?
-        /// Around what is picked, with the handle that resizes it.
+        /// Around what is picked, with the handles that resize and turn it.
         private let pickedOutline = SelectionOutline()
-        private var resizesPicked = false
+        private enum Handle { case resize, turn }
+        private var grabbedHandle: Handle?
         /// Turns a drawing that ends with a pause into a clean shape.
         private let hold = HoldRecognizer()
         /// The stroke being drawn: when it began, the strokes from before it, its shape if a hold was noticed, and when it ended.
@@ -854,9 +855,16 @@ struct NoteCanvas: UIViewRepresentable {
             parent.formulas.filter { picked?.texts.contains($0.id) == true && $0.ink != nil }
         }
 
-        private func isOnPickedHandle(_ point: CGPoint) -> Bool {
-            guard hasPicked, let area = picked?.area else { return false }
-            return hypot(point.x - area.maxX, point.y - area.maxY) <= 22 / layer.transform.a
+        private func isOnPickedHandle(_ point: CGPoint) -> Bool { pickedHandle(at: point) != nil }
+
+        private func pickedHandle(at point: CGPoint) -> Handle? {
+            guard hasPicked, let picked else { return nil }
+            let resize = hypot(point.x - picked.area.maxX, point.y - picked.area.maxY)
+            // Texts cannot be turned.
+            let turn = picked.texts.isEmpty ? hypot(point.x - picked.area.minX, point.y - picked.area.maxY) : .infinity
+            // Around a narrow shape both are within reach.
+            guard min(resize, turn) <= 22 / layer.transform.a else { return nil }
+            return turn < resize ? .turn : .resize
         }
 
         private var pickedInk: PKDrawing? {
@@ -881,7 +889,9 @@ struct NoteCanvas: UIViewRepresentable {
             for text in parent.formulas where texts.contains(text.id) { area = area.union(text.layout?.frame ?? .null) }
             if !area.isNull {
                 area = area.insetBy(dx: -12, dy: -12)
+                pickedOutline.transform = .identity
                 pickedOutline.frame = area
+                pickedOutline.canTurn = texts.isEmpty
                 layer.addSubview(pickedOutline)
             } else if let capture {
                 area = capture
@@ -987,8 +997,8 @@ struct NoteCanvas: UIViewRepresentable {
             if lasso.state == .began {
                 menu.dismissMenu()
                 let start = lassoStart
-                resizesPicked = isOnPickedHandle(start)
-                if let picked, hasPicked, resizesPicked || picked.area.contains(start), let ink = pickedInk {
+                grabbedHandle = pickedHandle(at: start)
+                if let picked, hasPicked, grabbedHandle != nil || picked.area.contains(start), let ink = pickedInk {
                     let format = UIGraphicsImageRendererFormat()
                     format.scale = 2
                     let view = UIImageView(image: UIGraphicsImageRenderer(bounds: picked.area, format: format).image { _ in
@@ -1008,19 +1018,32 @@ struct NoteCanvas: UIViewRepresentable {
             var (transform, scale) = (CGAffineTransform.identity, CGFloat(1))
             if let picked, let ghost {
                 let area = picked.area
-                if resizesPicked {
+                switch grabbedHandle {
+                case .turn:
+                    let middle = CGPoint(x: area.midX, y: area.midY)
+                    func direction(_ point: CGPoint) -> CGFloat { atan2(point.y - middle.y, point.x - middle.x) }
+                    let tip = CGPoint(x: lassoStart.x + distance.x, y: lassoStart.y + distance.y)
+                    let angle = levelTurn(direction(tip) - direction(lassoStart), from: pickedInk?.slant ?? 0)
+                    transform = CGAffineTransform(translationX: middle.x, y: middle.y)
+                        .rotated(by: angle).translatedBy(x: -middle.x, y: -middle.y)
+                    // Both turn around their middle.
+                    ghost.transform = CGAffineTransform(rotationAngle: angle)
+                    pickedOutline.transform = ghost.transform
+                case .resize:
                     // From the top left corner.
                     scale = min(max(1 + (distance.x + distance.y) / (area.width + area.height), 0.1), 10)
                     transform = CGAffineTransform(translationX: area.minX, y: area.minY)
                         .scaledBy(x: scale, y: scale).translatedBy(x: -area.minX, y: -area.minY)
-                } else {
+                case nil:
                     // The middle stays on the page, so it can always be grabbed again.
                     distance.x = min(max(distance.x, -area.midX), parent.pageSize.width - area.midX)
                     distance.y = min(max(distance.y, -area.midY), parent.pageSize.height - area.midY)
                     transform = CGAffineTransform(translationX: distance.x, y: distance.y)
                 }
-                ghost.frame = area.applying(transform)
-                pickedOutline.frame = ghost.frame
+                if grabbedHandle != .turn {
+                    ghost.frame = area.applying(transform)
+                    pickedOutline.frame = ghost.frame
+                }
             } else if !lassoPoints.isEmpty {
                 lassoPoints.append(point)
                 if isShaping {
@@ -1047,7 +1070,7 @@ struct NoteCanvas: UIViewRepresentable {
             if isMoving, let ink = pickedInk, let rest = inkBesidePicked {
                 var texts = pickedTexts
                 for index in texts.indices { texts[index].transformText(by: transform, scale: scale) }
-                let moved = resizesPicked
+                let moved = grabbedHandle != nil
                     ? PKDrawing(strokes: ink.strokes.map { $0.resized(by: transform) }) : ink.transformed(using: transform)
                 add(moved, texts, to: rest)
             } else if isShaping {
@@ -1398,9 +1421,13 @@ final class TextLayer: UIView {
     }
 }
 
-/// The frame around the selected text, with a resize handle in its bottom right corner.
+/// The frame around the selected text, with a resize handle in its bottom right corner. Handwriting can be turned at the left one.
 final class SelectionOutline: UIView {
     static func frame(around text: CGRect) -> CGRect { text.insetBy(dx: -8, dy: -8) }
+
+    private let turnHandle = UIImageView(image: UIImage(
+        systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)))
+    var canTurn = false { didSet { turnHandle.isHidden = !canTurn } }
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
@@ -1412,6 +1439,14 @@ final class SelectionOutline: UIView {
         handle.layer.cornerRadius = 9
         handle.autoresizingMask = [.flexibleLeftMargin, .flexibleTopMargin]
         addSubview(handle)
+        turnHandle.frame = CGRect(x: -11, y: 29, width: 22, height: 22)
+        turnHandle.contentMode = .center
+        turnHandle.tintColor = .white
+        turnHandle.backgroundColor = .systemBlue
+        turnHandle.layer.cornerRadius = 11
+        turnHandle.autoresizingMask = [.flexibleRightMargin, .flexibleTopMargin]
+        turnHandle.isHidden = true
+        addSubview(turnHandle)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
