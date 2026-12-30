@@ -37,7 +37,7 @@ struct NoteList: View {
                 }
                 .id(note.id)
             } else {
-                NavigationStack { library }
+                NavigationStack { libraryWithAlerts }
             }
         }
         .alert("파일 오류", isPresented: .isPresent($store.error), presenting: store.error) { _ in
@@ -45,13 +45,13 @@ struct NoteList: View {
         } message: { Text($0) }
     }
 
-    private var library: some View {
+    private var cards: some View {
         let notes = store.notes(in: folder)
         let folders = folder == nil ? store.folders : []
         return ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 24, alignment: .top)], spacing: 32) {
-                ForEach(folders) { card(for: $0) }
-                ForEach(notes) { card(for: $0) }
+                ForEach(folders) { folderCard($0) }
+                ForEach(notes) { noteCard($0) }
             }
             .padding(24)
         }
@@ -61,63 +61,74 @@ struct NoteList: View {
                 ContentUnavailableView("오른쪽 위에서 새 노트를 만드세요", systemImage: "pencil.and.scribble")
             }
         }
-        .navigationTitle(store.folders.first { $0.id == folder }?.name ?? "노트")
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarLeading) {
-                if folder != nil {
-                    Button("모든 노트", systemImage: "chevron.left") { folder = nil }
+    }
+
+    @ToolbarContentBuilder
+    private var libraryBar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarLeading) {
+            if folder != nil {
+                Button("모든 노트", systemImage: "chevron.left") { folder = nil }
+            }
+            Button("설정", systemImage: "gearshape") { showingSettings = true }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            if folder == nil {
+                Button("새 폴더", systemImage: "folder.badge.plus") { name(Folder(name: "")) }
+            }
+            Button("PDF 불러오기", systemImage: "doc.badge.plus") { importing = true }
+            Menu("새 노트", systemImage: "square.and.pencil") {
+                ForEach(Paper.allCases, id: \.self) { paper in
+                    Button(paper.name) { open = store.add(paper, in: folder) }
                 }
-                Button("설정", systemImage: "gearshape") { showingSettings = true }
             }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if folder == nil {
-                    Button("새 폴더", systemImage: "folder.badge.plus") { name(Folder(name: "")) }
-                }
-                Button("PDF 불러오기", systemImage: "doc.badge.plus") { importing = true }
-                Menu("새 노트", systemImage: "square.and.pencil") {
-                    ForEach(Paper.allCases, id: \.self) { paper in
-                        Button(paper.name) { open = store.add(paper, in: folder) }
-                    }
-                }
-            }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
-            switch result {
-            case .success(let file):
-                if let id = store.importPDF(file, in: folder) { open = id }
-            case .failure(let failure):
-                store.error = failure.localizedDescription
-            }
-        }
-        .sheet(isPresented: $showingSettings) { SettingsView() }
-        .alert("노트를 삭제할까요?", isPresented: .isPresent($deleting), presenting: deleting) { note in
-            Button("삭제", role: .destructive) { store.delete(note) }
-            Button("취소", role: .cancel) {}
-        } message: { _ in
-            Text("삭제한 노트는 되돌릴 수 없습니다.")
-        }
-        .alert("이름 변경", isPresented: .isPresent($renaming), presenting: renaming) { note in
-            TextField("이름", text: $newTitle)
-            Button("저장") { store.binding(for: note).wrappedValue.title = newTitle }
-            Button("취소", role: .cancel) {}
-        }
-        .alert("폴더 이름", isPresented: .isPresent($namingFolder), presenting: namingFolder) { folder in
-            TextField("이름", text: $newTitle)
-            Button("저장") {
-                let isBlank = newTitle.allSatisfy(\.isWhitespace)
-                store.save(Folder(id: folder.id, name: isBlank ? "새 폴더" : newTitle))
-            }
-            Button("취소", role: .cancel) {}
-        }
-        .alert("폴더를 삭제할까요?", isPresented: .isPresent($deletingFolder), presenting: deletingFolder) { folder in
-            Button("삭제", role: .destructive) { store.delete(folder) }
-            Button("취소", role: .cancel) {}
-        } message: { _ in
-            Text("안에 있는 노트는 삭제되지 않고 노트 목록으로 나옵니다.")
         }
     }
 
-    private func card(for note: Note) -> some View {
+    private var library: some View {
+        cards
+            .navigationTitle(store.folders.first { $0.id == folder }?.name ?? "노트")
+            .toolbar { libraryBar }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
+                switch result {
+                case .success(let file):
+                    if let id = store.importPDF(file, in: folder) { open = id }
+                case .failure(let failure):
+                    store.error = failure.localizedDescription
+                }
+            }
+            .sheet(isPresented: $showingSettings) { SettingsView() }
+    }
+
+    private var libraryWithAlerts: some View {
+        library
+            .alert("노트를 삭제할까요?", isPresented: .isPresent($deleting), presenting: deleting) { note in
+                Button("삭제", role: .destructive) { store.delete(note) }
+                Button("취소", role: .cancel) {}
+            } message: { _ in
+                Text("삭제한 노트는 되돌릴 수 없습니다.")
+            }
+            .alert("이름 변경", isPresented: .isPresent($renaming), presenting: renaming) { note in
+                TextField("이름", text: $newTitle)
+                Button("저장") { store.binding(for: note).wrappedValue.title = newTitle }
+                Button("취소", role: .cancel) {}
+            }
+            .alert("폴더 이름", isPresented: .isPresent($namingFolder), presenting: namingFolder) { folder in
+                TextField("이름", text: $newTitle)
+                Button("저장") {
+                    let isBlank = newTitle.allSatisfy(\.isWhitespace)
+                    store.save(Folder(id: folder.id, name: isBlank ? "새 폴더" : newTitle))
+                }
+                Button("취소", role: .cancel) {}
+            }
+            .alert("폴더를 삭제할까요?", isPresented: .isPresent($deletingFolder), presenting: deletingFolder) { folder in
+                Button("삭제", role: .destructive) { store.delete(folder) }
+                Button("취소", role: .cancel) {}
+            } message: { _ in
+                Text("안에 있는 노트는 삭제되지 않고 노트 목록으로 나옵니다.")
+            }
+    }
+
+    private func noteCard(_ note: Note) -> some View {
         Button { open = note.id } label: {
             VStack(spacing: 6) {
                 PageThumbnail(note: note, page: 0).frame(height: 220)
@@ -147,7 +158,7 @@ struct NoteList: View {
         }
     }
 
-    private func card(for folder: Folder) -> some View {
+    private func folderCard(_ folder: Folder) -> some View {
         Button { self.folder = folder.id } label: {
             VStack(spacing: 6) {
                 Image(systemName: "folder.fill")
