@@ -128,6 +128,75 @@ final class TouchTests: XCTestCase {
         shoot("t3 low text above the keyboard")
     }
 
+    func testPenOptionsAndTextTool() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note()), as: UTF8.self)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.staticTexts["새 노트"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let fountain = app.buttons["만년필"].firstMatch
+        XCTAssertFalse(fountain.exists)
+        app.buttons["빨강"].tap()
+        app.buttons["펜"].firstMatch.tap()
+        XCTAssertTrue(fountain.waitForExistence(timeout: 5))
+        shoot("p1 pen options")
+        fountain.tap()
+        app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.8)
+        shoot("p2 thick fountain pen")
+        point(300, 600).tap()
+        XCTAssertTrue(fountain.waitForNonExistence(timeout: 5))
+        point(60, 300).press(forDuration: 0.05, thenDragTo: point(300, 330))
+        app.buttons["형광펜"].tap()
+        app.buttons["초록"].tap()
+        app.buttons["형광펜"].tap()
+        XCTAssertTrue(app.sliders.firstMatch.waitForExistence(timeout: 5))
+        shoot("p3 highlighter options")
+        point(300, 600).tap()
+        XCTAssertTrue(app.sliders.firstMatch.waitForNonExistence(timeout: 5))
+
+        app.buttons["텍스트"].tap()
+        let keyboard = app.keyboards.firstMatch
+        point(60, 100).tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        for key in ["h", "i"] { keyboard.keys[key].firstMatch.tap() }
+        shoot("p4 typed")
+        point(200, 200).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        // With this tool one tap on a text continues it.
+        point(66, 100).tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        keyboard.keys["o"].firstMatch.tap()
+        point(200, 200).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        // Nothing typed, nothing left behind.
+        point(60, 200).tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        point(200, 100).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+
+        app.buttons["펜"].firstMatch.tap()
+        point(66, 100).tap()
+        let delete = app.descendants(matching: .any)["삭제"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["필기로 되돌리기"].exists)
+        shoot("p5 menu of a typed text")
+        delete.tap()
+        shoot("p6 deleted")
+    }
+
     func testPicksAFont() throws {
         let note = Note(formulas: [
             Formula(text: "H₂O", area: CGRect(x: 400, y: 200, width: 200, height: 60), ink: PKDrawing())

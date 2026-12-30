@@ -4,7 +4,7 @@ import PencilKit
 /// The chosen writing tool. Kept for the next note and the next launch.
 struct ToolSettings: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case pen, highlighter, eraser, lasso
+        case pen, highlighter, eraser, lasso, text
 
         var name: String {
             switch self {
@@ -12,15 +12,17 @@ struct ToolSettings: Codable, Equatable {
             case .highlighter: "형광펜"
             case .eraser: "지우개"
             case .lasso: "올가미"
+            case .text: "텍스트"
             }
         }
 
-        var icon: String {
+        /// Nil for the tools drawn by `PenIcon`.
+        var icon: String? {
             switch self {
-            case .pen: "pencil.tip"
-            case .highlighter: "highlighter"
+            case .pen, .highlighter: nil
             case .eraser: "eraser"
             case .lasso: "lasso"
+            case .text: "character.cursor.ibeam"
             }
         }
     }
@@ -36,6 +38,9 @@ struct ToolSettings: Codable, Equatable {
     var penWidth = 1
     var highlighterColor = 0xFFD60A
     var highlighterWidth = 1
+    /// The three widths to choose from, as multiples of the ink's default width.
+    var penWidths = [0.6, 1, 2.2]
+    var highlighterWidths = [0.6, 1, 2.2]
     var erasesStrokes = true
 
     /// Color and width of the current tool. Only used for the pen and the highlighter.
@@ -47,6 +52,24 @@ struct ToolSettings: Codable, Equatable {
         get { kind == .highlighter ? highlighterWidth : penWidth }
         set { if kind == .highlighter { highlighterWidth = newValue } else { penWidth = newValue } }
     }
+    var inkType: PKInk.InkType {
+        kind == .highlighter ? .marker : PKInk.InkType(rawValue: penType) ?? .pen
+    }
+    /// The chosen width in points.
+    var points: CGFloat {
+        get { points(at: width) }
+        set {
+            let factor = Double(newValue / inkType.defaultWidth)
+            if kind == .highlighter { highlighterWidths[width] = factor } else { penWidths[width] = factor }
+        }
+    }
+
+    func points(at index: Int) -> CGFloat {
+        let factor = (kind == .highlighter ? highlighterWidths : penWidths)[index]
+        let range = inkType.validWidthRange
+        return min(max(inkType.defaultWidth * factor, range.lowerBound), range.upperBound)
+    }
+
     var presets: [(name: String, color: Int)] {
         kind == .highlighter
             ? [("노랑", 0xFFD60A), ("초록", 0x30D158), ("분홍", 0xFF6FAE), ("하늘", 0x64D2FF)]
@@ -55,24 +78,27 @@ struct ToolSettings: Codable, Equatable {
 
     var tool: PKTool {
         switch kind {
-        case .pen: inkingTool(PKInk.InkType(rawValue: penType) ?? .pen)
-        case .highlighter: inkingTool(.marker)
+        case .pen, .highlighter:
+            // The ink lies above an imported PDF, whose text must stay readable under the highlighter.
+            PKInkingTool(
+                inkType, color: UIColor(Color(hex: color)).withAlphaComponent(kind == .highlighter ? 0.4 : 1), width: points)
         case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.bitmap, width: 24)
-        case .lasso: PKLassoTool()
+        // The canvas does not draw while texts are typed.
+        case .lasso, .text: PKLassoTool()
         }
     }
 
-    private func inkingTool(_ type: PKInk.InkType) -> PKInkingTool {
-        let range = type.validWidthRange
-        let width = min(max(type.defaultWidth * [0.6, 1, 2.2][width], range.lowerBound), range.upperBound)
-        // The ink lies above an imported PDF, whose text must stay readable under the highlighter.
-        let opacity = type == .marker ? 0.4 : 1
-        return PKInkingTool(type, color: UIColor(Color(hex: color)).withAlphaComponent(opacity), width: width)
+    static func load() -> ToolSettings {
+        UserDefaults.standard.data(forKey: "tools").flatMap(decode) ?? ToolSettings()
     }
 
-    static func load() -> ToolSettings {
-        UserDefaults.standard.data(forKey: "tools")
-            .flatMap { try? JSONDecoder().decode(ToolSettings.self, from: $0) } ?? ToolSettings()
+    /// Settings saved by an older version lack the newer values, which then get their defaults.
+    static func decode(_ data: Data) -> ToolSettings? {
+        guard let saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let defaults = try? JSONEncoder().encode(ToolSettings()),
+              let all = try? JSONSerialization.jsonObject(with: defaults) as? [String: Any],
+              let merged = try? JSONSerialization.data(withJSONObject: all.merging(saved) { $1 }) else { return nil }
+        return try? JSONDecoder().decode(ToolSettings.self, from: merged)
     }
 
     func save() {
@@ -99,6 +125,7 @@ extension Color {
 struct ToolBar: View {
     @Binding var settings: ToolSettings
     let ref: CanvasRef
+    @State private var showingOptions = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -107,16 +134,11 @@ struct ToolBar: View {
                 iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
                 separator
                 ForEach(ToolSettings.Kind.allCases, id: \.self) { kind in
-                    iconButton(kind.name, kind.icon, isOn: settings.kind == kind) { settings.kind = kind }
+                    toolButton(kind)
                 }
-                if settings.kind != .lasso { separator }
+                if settings.kind != .lasso, settings.kind != .text { separator }
                 switch settings.kind {
-                case .pen:
-                    penMenu
-                    colors
-                    separator
-                    widths
-                case .highlighter:
+                case .pen, .highlighter:
                     colors
                     separator
                     widths
@@ -127,7 +149,7 @@ struct ToolBar: View {
                     }
                     .pickerStyle(.segmented)
                     .fixedSize()
-                case .lasso:
+                case .lasso, .text:
                     EmptyView()
                 }
             }
@@ -142,19 +164,59 @@ struct ToolBar: View {
         Divider().frame(height: 24).padding(.horizontal, 6)
     }
 
-    private var penMenu: some View {
-        Menu {
-            Picker("펜 종류", selection: $settings.penType) {
-                ForEach(ToolSettings.pens, id: \.type.rawValue) { Text($0.name).tag($0.type.rawValue) }
-            }
+    private func toolButton(_ kind: ToolSettings.Kind) -> some View {
+        let isOn = settings.kind == kind
+        return button(kind.name, isOn: isOn) {
+            if isOn, kind.icon == nil { showingOptions = true } else { settings.kind = kind }
         } label: {
-            HStack(spacing: 4) {
-                Text(ToolSettings.pens.first { $0.type.rawValue == settings.penType }?.name ?? "펜")
-                Image(systemName: "chevron.down").imageScale(.small)
+            if let icon = kind.icon {
+                Image(systemName: icon).font(.title3)
+            } else if kind == .highlighter {
+                PenIcon(type: .marker, color: Color(hex: settings.highlighterColor))
+            } else {
+                PenIcon(type: PKInk.InkType(rawValue: settings.penType) ?? .pen, color: Color(hex: settings.penColor))
             }
-            .frame(minWidth: 64, minHeight: 44)
         }
-        .accessibilityLabel("펜 종류")
+        .accessibilityHint(isOn && kind.icon == nil ? "한 번 더 누르면 종류와 두께를 고릅니다" : "")
+        .popover(isPresented: Binding(get: { showingOptions && isOn }, set: { showingOptions = $0 })) {
+            options.presentationCompactAdaptation(.popover)
+        }
+    }
+
+    /// Kind of pen and width, shown when the chosen pen or highlighter is tapped again.
+    private var options: some View {
+        VStack(spacing: 16) {
+            if settings.kind == .pen {
+                HStack(spacing: 8) {
+                    ForEach(ToolSettings.pens, id: \.type.rawValue) { pen in
+                        let isOn = settings.penType == pen.type.rawValue
+                        Button { settings.penType = pen.type.rawValue } label: {
+                            VStack(spacing: 6) {
+                                PenIcon(type: pen.type, color: Color(hex: settings.penColor))
+                                Text(pen.name).font(.footnote)
+                            }
+                            .frame(width: 64, height: 72)
+                            .background(isOn ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isOn ? .isSelected : [])
+                    }
+                }
+            }
+            HStack {
+                Text("두께")
+                Spacer()
+                Text("\(settings.points, format: .number.precision(.fractionLength(1))) pt").monospacedDigit()
+            }
+            Capsule()
+                .fill(Color(hex: settings.color))
+                .frame(height: settings.points)
+                .frame(height: settings.inkType.validWidthRange.upperBound)
+            Slider(value: $settings.points, in: settings.inkType.validWidthRange) { Text("두께") }
+        }
+        .padding(20)
+        .frame(width: 320)
     }
 
     @ViewBuilder private var colors: some View {
@@ -183,29 +245,28 @@ struct ToolBar: View {
     private var widths: some View {
         ForEach(ToolSettings.widthNames.indices, id: \.self) { index in
             let isOn = settings.width == index
-            Button { settings.width = index } label: {
+            button(ToolSettings.widthNames[index], isOn: isOn) {
+                if isOn { showingOptions = true } else { settings.width = index }
+            } label: {
                 Capsule()
-                    .fill(.primary)
-                    .frame(width: 22, height: [2, 4, 8][index])
-                    .frame(width: 40, height: 36)
-                    .background(isOn ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    .frame(height: 44)
-                    .contentShape(Rectangle())
+                    .fill(Color(hex: settings.color))
+                    .stroke(.primary.opacity(0.3), lineWidth: 0.5)
+                    .frame(width: 24, height: min(max(settings.points(at: index), 1.5), 18))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(ToolSettings.widthNames[index])
-            .accessibilityAddTraits(isOn ? .isSelected : [])
         }
     }
 
-    private func iconButton(
-        _ name: String, _ icon: String, isOn: Bool = false, action: @escaping () -> Void
+    private func iconButton(_ name: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        button(name, isOn: false, action: action) { Image(systemName: icon).font(.title3) }
+    }
+
+    private func button(
+        _ name: String, isOn: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> some View
     ) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.title3)
+            label()
                 .foregroundStyle(isOn ? Color.accentColor : .primary)
-                .frame(width: 44, height: 36)
+                .frame(width: 44, height: 40)
                 .background(isOn ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .frame(height: 44)
                 .contentShape(Rectangle())
@@ -213,5 +274,52 @@ struct ToolBar: View {
         .buttonStyle(.plain)
         .accessibilityLabel(name)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// A pen, tip up, in the color it writes in.
+struct PenIcon: View {
+    let type: PKInk.InkType
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            var canvas = context
+            canvas.scaleBy(x: size.width / 24, y: size.height / 36)
+            func draw(_ path: Path, _ fill: Color) {
+                canvas.fill(path, with: .color(fill))
+                canvas.stroke(path, with: .color(Color(.label)), lineWidth: 1.2)
+            }
+            func shape(_ points: (Double, Double)...) -> Path {
+                Path {
+                    $0.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
+                    $0.closeSubpath()
+                }
+            }
+            let paper = Color(.systemBackground)
+            switch type {
+            case .marker:
+                draw(shape((8, 6), (16, 1), (16, 9), (8, 9)), color)
+                draw(shape((3, 16), (7, 9), (17, 9), (21, 16)), paper)
+            case .monoline:
+                draw(shape((10.8, 1), (13.2, 1), (13.2, 7), (10.8, 7)), color)
+                draw(shape((6, 16), (9.5, 6), (14.5, 6), (18, 16)), paper)
+            case .fountainPen:
+                draw(shape((12, 1), (17.5, 11), (15.5, 16), (8.5, 16), (6.5, 11)), color)
+                canvas.stroke(Path { $0.addLines([CGPoint(x: 12, y: 3), CGPoint(x: 12, y: 11)]) }, with: .color(.white), lineWidth: 1)
+                canvas.fill(Path(ellipseIn: CGRect(x: 10.7, y: 10, width: 2.6, height: 2.6)), with: .color(.white))
+            case .pencil:
+                draw(shape((6, 16), (12, 1), (18, 16)), Color(hex: 0xF0CFA0))
+                draw(shape((9.6, 7), (12, 1), (14.4, 7)), color)
+            default:
+                draw(shape((6, 16), (10.5, 2), (13.5, 2), (18, 16)), color)
+            }
+            let edge: Double = type == .marker ? 3 : 6
+            // Runs past the bottom, where the icon is cut off.
+            draw(Path(CGRect(x: edge, y: 16, width: 24 - edge * 2, height: 24)), color)
+            draw(Path(CGRect(x: edge, y: 16, width: 24 - edge * 2, height: 4)), paper)
+        }
+        .frame(width: 24, height: 36)
+        .clipped()
     }
 }

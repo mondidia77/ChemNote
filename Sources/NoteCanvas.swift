@@ -111,7 +111,9 @@ struct NoteCanvas: UIViewRepresentable {
         if context.coordinator.shownTools != tools {
             context.coordinator.shownTools = tools
             canvas.tool = tools.tool
+            context.coordinator.toolChanged()
         }
+        canvas.drawingGestureRecognizer.isEnabled = tools.kind != .text
         context.coordinator.showTexts()
     }
 
@@ -188,6 +190,14 @@ struct NoteCanvas: UIViewRepresentable {
                 self, selector: #selector(keyboardShown), name: UIResponder.keyboardDidShowNotification, object: nil)
         }
 
+        private var isTyping: Bool { parent.tools.kind == .text }
+
+        func toolChanged() {
+            setGestures(enabled: editing == nil)
+            guard let editing else { return }
+            DispatchQueue.main.async { editing.view.resignFirstResponder() }
+        }
+
         /// Also closes the keyboard or deselects when a touch lands beside the texts.
         private func takesTouch(at point: CGPoint, isTouch: Bool) -> Bool {
             if let editing {
@@ -202,14 +212,15 @@ struct NoteCanvas: UIViewRepresentable {
                 DispatchQueue.main.async { self.parent.selected = nil }
             }
             // The touch that closes the menu must not draw either.
-            return menuIsOpen
+            return menuIsOpen || isTyping
         }
 
         /// Remembers the text here, because the finger may have left the handle once the drag is recognized.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             // A second finger must not replace the text that is being dragged.
             if gesture.numberOfTouches == 0 { grabbed = text(at: touch.location(in: layer)) }
-            return true
+            // Beside the texts, which only the text tool allows here, a drag scrolls.
+            return grabbed != nil
         }
 
         /// The topmost text at a point on the page, and whether the point is on its resize handle.
@@ -224,7 +235,13 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         @objc private func tapped() {
-            guard let formula = text(at: tap.location(in: layer))?.formula, let frame = formula.layout?.frame else { return }
+            let point = tap.location(in: layer)
+            let formula = text(at: point)?.formula
+            if isTyping {
+                if let formula { edit(formula.id) } else { type(at: point) }
+                return
+            }
+            guard let formula, let frame = formula.layout?.frame else { return }
             parent.selected = formula.id
             menu.presentEditMenu(with: UIEditMenuConfiguration(
                 identifier: nil, sourcePoint: CGPoint(x: frame.midX, y: frame.minY)))
@@ -238,13 +255,10 @@ struct NoteCanvas: UIViewRepresentable {
             func item(_ title: String, _ action: TextAction, _ attributes: UIMenuElement.Attributes = []) -> UIAction {
                 UIAction(title: title, attributes: attributes) { [weak self] _ in self?.parent.onAction(action, formula) }
             }
-            return UIMenu(children: [
-                UIAction(title: "수정") { [weak self] _ in self?.edit(formula.id) },
-                item("필기로 되돌리기", .restoreInk),
-                item("글꼴", .pickFont),
-                item("복사", .copy),
-                item("삭제", .delete, .destructive)
-            ])
+            let isTyped = formula.area == nil
+            return UIMenu(children: [UIAction(title: "수정") { [weak self] _ in self?.edit(formula.id) }]
+                + (isTyped ? [] : [item("필기로 되돌리기", .restoreInk)])
+                + [item("글꼴", .pickFont), item("복사", .copy), item("삭제", .delete, .destructive)])
         }
 
         /// Keeps the menu beside the text instead of on it.
@@ -276,6 +290,18 @@ struct NoteCanvas: UIViewRepresentable {
             edit(id)
         }
 
+        /// Starts a new text whose first line is at the point.
+        private func type(at point: CGPoint) {
+            guard let canvas = layer.superview as? UIScrollView else { return }
+            let right = min(canvas.bounds.maxX / canvas.zoomScale, parent.pageSize.width)
+            let size: CGFloat = 24
+            let corner = CGPoint(x: point.x, y: max(point.y - size * 0.6, 0))
+            let formula = Formula(
+                text: "", ink: PKDrawing(), origin: corner, fontSize: size, wrapWidth: max(right - point.x - 16, 120))
+            parent.formulas = parent.formulas.filter { !$0.isBlankTyping } + [formula]
+            edit(formula.id)
+        }
+
         private func edit(_ id: UUID) {
             guard editing == nil, let index = parent.formulas.firstIndex(where: { $0.id == id }) else { return }
             let before = parent.formulas[index]
@@ -304,7 +330,9 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         private func setGestures(enabled: Bool) {
-            for gesture in [tap, doubleTap, pan] { gesture.isEnabled = enabled }
+            for gesture in [tap, pan] { gesture.isEnabled = enabled }
+            // Without it a single tap does not have to wait for a second one.
+            doubleTap.isEnabled = enabled && !isTyping
         }
 
         private func setText(_ text: String, of id: UUID) {
@@ -319,19 +347,25 @@ struct NoteCanvas: UIViewRepresentable {
             let isBlank = view.text.allSatisfy(\.isWhitespace)
             setText(isBlank ? editing.before.text : view.text, of: editing.before.id)
             showTexts()
+            revealCaret()
         }
 
         func textViewDidEndEditing(_ view: UITextView) {
             view.removeFromSuperview()
             editing = nil
             setGestures(enabled: true)
+            if parent.formulas.contains(where: \.isBlankTyping) { parent.formulas.removeAll(where: \.isBlankTyping) }
             showTexts()
         }
 
-        @objc private func keyboardShown() {
-            guard let editing, let canvas = layer.superview as? UIScrollView else { return }
-            let frame = editing.view.convert(editing.view.bounds, to: canvas).insetBy(dx: 0, dy: -20)
-            canvas.scrollRectToVisible(frame, animated: true)
+        @objc private func keyboardShown() { revealCaret() }
+
+        private func revealCaret() {
+            guard let view = editing?.view, let canvas = layer.superview as? UIScrollView,
+                  let end = view.selectedTextRange?.end else { return }
+            let caret = view.convert(view.caretRect(for: end), to: canvas)
+            guard !caret.isNull, !caret.isInfinite else { return }
+            canvas.scrollRectToVisible(caret.insetBy(dx: -20, dy: -20), animated: true)
         }
 
         @objc private func panned() {
@@ -384,7 +418,7 @@ struct NoteCanvas: UIViewRepresentable {
                     // Room for the next character and the next line.
                     editing.view.frame = CGRect(
                         x: layout.frame.minX, y: layout.frame.minY,
-                        width: layout.frame.width + layout.fontSize * 2, height: layout.frame.height + layout.fontSize * 1.5)
+                        width: formula.wrapWidth ?? layout.frame.width + layout.fontSize * 2, height: layout.frame.height + layout.fontSize * 1.5)
                 }
                 if formula.id == parent.selected {
                     outline.frame = SelectionOutline.frame(around: layout.frame)

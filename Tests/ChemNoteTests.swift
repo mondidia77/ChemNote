@@ -124,11 +124,35 @@ final class ChemNoteTests: XCTestCase {
                 _ = settings.tool
             }
         }
+        settings.kind = .pen
+        settings.width = 1
+        settings.points = 9
+        XCTAssertEqual((settings.tool as? PKInkingTool)?.width ?? 0, 9, accuracy: 0.01)
         settings.kind = .highlighter
         settings.color = Color(hex: 0x12AB9F).hex
         XCTAssertEqual(settings.color, 0x12AB9F)
         XCTAssertEqual(settings.penColor, 0)
         XCTAssertEqual(try JSONDecoder().decode(ToolSettings.self, from: JSONEncoder().encode(settings)), settings)
+    }
+
+    func testKeepsToolSettingsOfOlderVersions() throws {
+        let old = #"{"kind":"pen","penType":"com.apple.ink.pencil","penColor":255,"penWidth":2,"highlighterColor":1,"highlighterWidth":0,"erasesStrokes":false}"#
+        let settings = try XCTUnwrap(ToolSettings.decode(Data(old.utf8)))
+        XCTAssertEqual(settings.penColor, 255)
+        XCTAssertEqual(settings.penWidths, ToolSettings().penWidths)
+    }
+
+    func testTypedTextWrapsAndKeepsItsLinesWhenResized() throws {
+        var typed = Formula(
+            text: "one two three four five six", ink: PKDrawing(), origin: CGPoint(x: 50, y: 60), fontSize: 20, wrapWidth: 120)
+        let before = try XCTUnwrap(typed.layout?.frame)
+        XCTAssertEqual(before.origin, CGPoint(x: 50, y: 60))
+        XCTAssertLessThanOrEqual(before.width, 120)
+        XCTAssertGreaterThan(before.height, 40)
+        typed.scaleText(by: 2)
+        XCTAssertEqual(typed.wrapWidth, 240)
+        XCTAssertEqual(try XCTUnwrap(typed.layout?.frame.height), before.height * 2, accuracy: 6)
+        XCTAssertFalse(typed.isBlankTyping)
     }
 
     /// One stroke inside the converted area and one outside it.

@@ -5,15 +5,20 @@ import PencilKit
 struct Formula: Codable, Identifiable {
     var id = UUID()
     var text: String
-    /// Where the handwriting was. Nil in notes saved before replacing existed.
+    /// Where the handwriting was. Nil for typed texts and in notes saved before replacing existed.
     var area: CGRect?
-    /// The handwriting this text replaced on the page. Nil while the handwriting is still there.
+    /// The handwriting this text replaced on the page. Nil while the handwriting is still there, empty for typed texts.
     var ink: PKDrawing?
     /// Set once the user moves or resizes the text. Until then both follow `area`.
     var origin: CGPoint?
     var fontSize: CGFloat?
     /// PostScript name of the chosen font, or nil for the system font.
     var fontName: String?
+    /// Where typed text starts a new line. Converted text keeps the lines of the handwriting.
+    var wrapWidth: CGFloat?
+
+    /// A typed text that was left empty, which nobody could see or find.
+    var isBlankTyping: Bool { ink != nil && area == nil && text.allSatisfy(\.isWhitespace) }
 
     func font(size: CGFloat) -> UIFont {
         fontName.flatMap { UIFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
@@ -21,10 +26,14 @@ struct Formula: Codable, Identifiable {
 
     /// Where the text sits on the page and how large it is, or nil while the handwriting is shown.
     var layout: (frame: CGRect, fontSize: CGFloat)? {
-        guard ink != nil, let area else { return nil }
+        guard ink != nil, let area = area ?? origin.map({ CGRect(origin: $0, size: .zero) }) else { return nil }
         func measure(_ size: CGFloat) -> CGSize {
-            let bounds = ((text.isEmpty ? " " : text) as NSString)
-                .size(withAttributes: [.font: font(size: size)])
+            let string = (text.isEmpty ? " " : text) as NSString
+            let bounds = wrapWidth.map {
+                string.boundingRect(
+                    with: CGSize(width: $0, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin,
+                    attributes: [.font: font(size: size)], context: nil).size
+            } ?? string.size(withAttributes: [.font: font(size: size)])
             return CGSize(width: ceil(bounds.width), height: ceil(bounds.height))
         }
         var size = fontSize ?? 0
@@ -53,7 +62,10 @@ struct Formula: Codable, Identifiable {
     mutating func scaleText(by factor: CGFloat) {
         guard let layout else { return }
         origin = layout.frame.origin
-        fontSize = min(max(layout.fontSize * factor, 8), 200)
+        let size = min(max(layout.fontSize * factor, 8), 200)
+        fontSize = size
+        // Keeps the line breaks.
+        wrapWidth = wrapWidth.map { $0 * size / layout.fontSize }
     }
 }
 
