@@ -67,6 +67,11 @@ final class PageCanvas: PKCanvasView {
     }
 }
 
+/// What the menu of a tapped text can ask the editor to do.
+enum TextAction {
+    case restoreInk, pickFont, copy, delete
+}
+
 struct NoteCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
     @Binding var formulas: [Formula]
@@ -76,6 +81,7 @@ struct NoteCanvas: UIViewRepresentable {
     let tools: ToolSettings
     let fingerDraws: Bool
     let ref: CanvasRef
+    let onAction: (TextAction, Formula) -> Void
 
     func makeUIView(context: Context) -> PageCanvas {
         let canvas = PageCanvas()
@@ -114,7 +120,8 @@ struct NoteCanvas: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate,
+        UIEditMenuInteractionDelegate, UITextViewDelegate {
         var parent: NoteCanvas
         var shownTools: ToolSettings?
         private var background: PDFBackground?
@@ -122,7 +129,12 @@ struct NoteCanvas: UIViewRepresentable {
         private let layer: TextLayer
         private let outline = SelectionOutline()
         private let tap = UITapGestureRecognizer()
+        private let doubleTap = UITapGestureRecognizer()
         private let pan = UIPanGestureRecognizer()
+        private lazy var menu = UIEditMenuInteraction(delegate: self)
+        private var menuIsOpen = false
+        /// The keyboard input for one text, and that text as it was before.
+        private var editing: (view: UITextView, before: Formula)?
         /// The text under the finger as it was when the finger landed.
         private var grabbed: (formula: Formula, resizing: Bool)?
         /// The same text at the finger's position. Saved only when the finger lifts,
@@ -157,16 +169,40 @@ struct NoteCanvas: UIViewRepresentable {
         /// The texts live in a layer above the ink that only takes touches on a text, so
         /// everywhere else the canvas scrolls and draws as before.
         func addTextLayer(to canvas: PKCanvasView) {
-            layer.takesTouch = { [weak self] in self?.text(at: $0) != nil }
+            layer.takesTouch = { [weak self] in self?.takesTouch(at: $0, isTouch: $1) ?? false }
             tap.addTarget(self, action: #selector(tapped))
+            tap.require(toFail: doubleTap)
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.addTarget(self, action: #selector(doubleTapped))
             pan.addTarget(self, action: #selector(panned))
             pan.maximumNumberOfTouches = 1
             pan.delegate = self
             layer.addGestureRecognizer(tap)
+            layer.addGestureRecognizer(doubleTap)
+            layer.addInteraction(menu)
             layer.addGestureRecognizer(pan)
             pinToOrigin(layer)
             canvas.addSubview(layer)
             canvas.panGestureRecognizer.require(toFail: pan)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardShown), name: UIResponder.keyboardDidShowNotification, object: nil)
+        }
+
+        /// Also closes the keyboard or deselects when a touch lands beside the texts.
+        private func takesTouch(at point: CGPoint, isTouch: Bool) -> Bool {
+            if let editing {
+                if isTouch, !editing.view.frame.contains(point) {
+                    DispatchQueue.main.async { editing.view.resignFirstResponder() }
+                }
+                // Otherwise closing the keyboard would leave a dot of ink.
+                return true
+            }
+            if text(at: point) != nil { return true }
+            if isTouch, parent.selected != nil {
+                DispatchQueue.main.async { self.parent.selected = nil }
+            }
+            // The touch that closes the menu must not draw either.
+            return menuIsOpen
         }
 
         /// Remembers the text here, because the finger may have left the handle once the drag is recognized.
@@ -188,8 +224,114 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         @objc private func tapped() {
-            let id = text(at: tap.location(in: layer))?.formula.id
-            parent.selected = id == parent.selected ? nil : id
+            guard let formula = text(at: tap.location(in: layer))?.formula, let frame = formula.layout?.frame else { return }
+            parent.selected = formula.id
+            menu.presentEditMenu(with: UIEditMenuConfiguration(
+                identifier: nil, sourcePoint: CGPoint(x: frame.midX, y: frame.minY)))
+        }
+
+        func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            guard let formula = parent.formulas.first(where: { $0.id == parent.selected }) else { return nil }
+            func item(_ title: String, _ action: TextAction, _ attributes: UIMenuElement.Attributes = []) -> UIAction {
+                UIAction(title: title, attributes: attributes) { [weak self] _ in self?.parent.onAction(action, formula) }
+            }
+            return UIMenu(children: [
+                UIAction(title: "수정") { [weak self] _ in self?.edit(formula.id) },
+                item("필기로 되돌리기", .restoreInk),
+                item("글꼴", .pickFont),
+                item("복사", .copy),
+                item("삭제", .delete, .destructive)
+            ])
+        }
+
+        /// Keeps the menu beside the text instead of on it.
+        func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration
+        ) -> CGRect {
+            let frame = parent.formulas.first { $0.id == parent.selected }?.layout?.frame
+            return frame.map(SelectionOutline.frame) ?? CGRect(origin: configuration.sourcePoint, size: .zero)
+        }
+
+        func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction, willPresentMenuFor configuration: UIEditMenuConfiguration,
+            animator: any UIEditMenuInteractionAnimating
+        ) {
+            menuIsOpen = true
+        }
+
+        func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+            animator: any UIEditMenuInteractionAnimating
+        ) {
+            // Still open for the touch that is closing it.
+            DispatchQueue.main.async { self.menuIsOpen = false }
+        }
+
+        @objc private func doubleTapped() {
+            guard let id = text(at: doubleTap.location(in: layer))?.formula.id else { return }
+            menu.dismissMenu()
+            edit(id)
+        }
+
+        private func edit(_ id: UUID) {
+            guard editing == nil, let index = parent.formulas.firstIndex(where: { $0.id == id }) else { return }
+            let before = parent.formulas[index]
+            // Fixes the place and size, which otherwise follow the length of the text.
+            parent.formulas[index].scaleText(by: 1)
+            guard let layout = parent.formulas[index].layout else { return }
+            let view = UITextView()
+            view.text = before.text
+            view.font = before.font(size: layout.fontSize)
+            view.textColor = .black
+            view.backgroundColor = .clear
+            view.textContainerInset = .zero
+            view.textContainer.lineFragmentPadding = 0
+            view.isScrollEnabled = false
+            view.autocorrectionType = .no
+            view.autocapitalizationType = .none
+            view.smartQuotesType = .no
+            view.smartDashesType = .no
+            view.delegate = self
+            layer.addSubview(view)
+            editing = (view, before)
+            setGestures(enabled: false)
+            parent.selected = nil
+            showTexts()
+            view.becomeFirstResponder()
+        }
+
+        private func setGestures(enabled: Bool) {
+            for gesture in [tap, doubleTap, pan] { gesture.isEnabled = enabled }
+        }
+
+        private func setText(_ text: String, of id: UUID) {
+            guard let index = parent.formulas.firstIndex(where: { $0.id == id }) else { return }
+            parent.formulas[index].text = text
+        }
+
+        /// Saved while typing, so leaving the note cannot lose the change.
+        func textViewDidChange(_ view: UITextView) {
+            guard let editing else { return }
+            // An empty text could not be found on the page again.
+            let isBlank = view.text.allSatisfy(\.isWhitespace)
+            setText(isBlank ? editing.before.text : view.text, of: editing.before.id)
+            showTexts()
+        }
+
+        func textViewDidEndEditing(_ view: UITextView) {
+            view.removeFromSuperview()
+            editing = nil
+            setGestures(enabled: true)
+            showTexts()
+        }
+
+        @objc private func keyboardShown() {
+            guard let editing, let canvas = layer.superview as? UIScrollView else { return }
+            let frame = editing.view.convert(editing.view.bounds, to: canvas).insetBy(dx: 0, dy: -20)
+            canvas.scrollRectToVisible(frame, animated: true)
         }
 
         @objc private func panned() {
@@ -237,6 +379,13 @@ struct NoteCanvas: UIViewRepresentable {
                 label.text = formula.text
                 label.font = formula.font(size: layout.fontSize)
                 label.frame = layout.frame
+                label.isHidden = formula.id == editing?.before.id
+                if let editing, label.isHidden {
+                    // Room for the next character and the next line.
+                    editing.view.frame = CGRect(
+                        x: layout.frame.minX, y: layout.frame.minY,
+                        width: layout.frame.width + layout.fontSize * 2, height: layout.frame.height + layout.fontSize * 1.5)
+                }
                 if formula.id == parent.selected {
                     outline.frame = SelectionOutline.frame(around: layout.frame)
                     layer.addSubview(outline)
@@ -263,10 +412,11 @@ struct NoteCanvas: UIViewRepresentable {
 /// Passes every touch through to the canvas, except on a text.
 // shortcut: also takes a Pencil that starts on a text, UIKit does not tell the touch type this early
 final class TextLayer: UIView {
-    var takesTouch: (CGPoint) -> Bool = { _ in false }
+    /// Gets the point and whether a touch is asking, not a hovering Pencil or VoiceOver.
+    var takesTouch: (CGPoint, Bool) -> Bool = { _, _ in false }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        takesTouch(point)
+        takesTouch(point, event?.type == .touches)
     }
 }
 

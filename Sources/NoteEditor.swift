@@ -24,11 +24,11 @@ struct NoteEditor: View {
             NoteCanvas(
                 drawing: $note.drawing, formulas: $note.formulas, selected: $selected,
                 pageSize: note.size, pdf: note.pdfSize == nil ? nil : note.pdfURL,
-                tools: tools, fingerDraws: fingerDraws, ref: ref
+                tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform
             )
             .background(Color(.systemGray5))
             .overlay { if selecting { selectionLayer } }
-            if !note.formulas.isEmpty { formulaList }
+            if note.formulas.contains(where: { $0.ink == nil }) { formulaList }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -117,34 +117,20 @@ struct NoteEditor: View {
         )
     }
 
+    /// The conversions that are not on the page yet. The others have a menu there.
     private var formulaList: some View {
         List {
-            ForEach(note.formulas) { formula in
+            ForEach(note.formulas.filter { $0.ink == nil }) { formula in
                 HStack(spacing: 20) {
                     TextField("변환한 텍스트", text: binding(for: formula).text, axis: .vertical)
                         .font(.title3)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     if formula.area != nil {
-                        let id = formula.id
-                        if formula.ink == nil {
-                            Button("텍스트로 교체") { updatePage { $0.placeText(id) } }
-                        } else {
-                            Button("필기로 되돌리기") { updatePage { $0.restoreInk(id) } }
-                            styleMenu(for: formula)
-                        }
+                        Button("텍스트로 교체") { updatePage { $0.placeText(formula.id) } }
                     }
-                    Button("복사", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = formula.text
-                    }
-                    Button("삭제", systemImage: "trash", role: .destructive) {
-                        let id = formula.id
-                        updatePage {
-                            // Deleting replaced text brings the handwriting back instead of losing it.
-                            $0.restoreInk(id)
-                            $0.formulas.removeAll { $0.id == id }
-                        }
-                    }
+                    Button("복사", systemImage: "doc.on.doc") { perform(.copy, on: formula) }
+                    Button("삭제", systemImage: "trash", role: .destructive) { perform(.delete, on: formula) }
                 }
                 .buttonStyle(.borderless)
                 .labelStyle(.iconOnly)
@@ -152,6 +138,20 @@ struct NoteEditor: View {
         }
         .listStyle(.plain)
         .frame(height: 180)
+    }
+
+    private func perform(_ action: TextAction, on formula: Formula) {
+        switch action {
+        case .restoreInk: updatePage { $0.restoreInk(formula.id) }
+        case .pickFont: pickingFont = formula
+        case .copy: UIPasteboard.general.string = formula.text
+        case .delete:
+            updatePage {
+                // Deleting replaced text brings the handwriting back instead of losing it.
+                $0.restoreInk(formula.id)
+                $0.formulas.removeAll { $0.id == formula.id }
+            }
+        }
     }
 
     private func styleMenu(for formula: Formula) -> some View {
