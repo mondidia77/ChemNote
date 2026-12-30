@@ -380,6 +380,11 @@ final class ChemNoteTests: XCTestCase {
         // The bonds of a carbon chain.
         XCTAssertEqual(cleanShape(rough([(0, 100), (90, 50), (180, 100), (270, 50)].map { CGPoint(x: $0.0, y: $0.1) }))?.points.count, 4)
 
+        // A line that is a little bent.
+        XCTAssertEqual(cleanShape((0...60).map {
+            CGPoint(x: CGFloat($0) * 5, y: 100 + 18 * sin(CGFloat($0) * .pi / 60))
+        })?.points.count, 2)
+
         // An arc, as in a curved arrow, and something tiny stay as they are.
         XCTAssertNil(cleanShape((0..<60).map { CGPoint(x: 100 * cos(CGFloat($0) * 0.05), y: 100 * sin(CGFloat($0) * 0.05)) }))
         XCTAssertNil(cleanShape([CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 0), CGPoint(x: 10, y: 1)]))
@@ -451,6 +456,87 @@ final class ChemNoteTests: XCTestCase {
         _ = draw(.direct)
         wait(0.8)
         XCTAssertEqual(held.count, 2)
+    }
+
+    private func openEditor(with kind: ToolSettings.Kind, store: NoteStore, note: Note) throws -> (UIWindow, PKCanvasView, NoteCanvas.Coordinator, HoldRecognizer) {
+        var tools = ToolSettings()
+        tools.kind = kind
+        tools.save()
+        let scene = try XCTUnwrap(waitFor { UIApplication.shared.connectedScenes.first as? UIWindowScene })
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: NavigationStack { NoteEditor(note: store.binding(for: note)) })
+        window.makeKeyAndVisible()
+        let canvas = try XCTUnwrap(waitFor { self.find(PKCanvasView.self, in: window) })
+        let hold = try XCTUnwrap(waitFor { canvas.gestureRecognizers?.lazy.compactMap { $0 as? HoldRecognizer }.first { $0.isEnabled } })
+        return (window, canvas, try XCTUnwrap(canvas.delegate as? NoteCanvas.Coordinator), hold)
+    }
+
+    func testStraightensAFinishedStrokeThatEndedWithARest() throws {
+        let old = ToolSettings.load()
+        defer { old.save() }
+        let store = NoteStore()
+        let id = store.add()
+        let note = try XCTUnwrap(store.notes.first { $0.id == id })
+        defer { store.delete(note) }
+        let (window, canvas, coordinator, hold) = try openEditor(with: .pen, store: store, note: note)
+        defer { window.isHidden = true }
+        let places = (0...30).map { CGPoint(x: 100 + CGFloat($0) * 10, y: 300 + CGFloat($0) * 0.4) }
+        /// A stroke that took 0.3 seconds, the way PencilKit reports it.
+        func draw(rest: TimeInterval, noticed: Bool = false) {
+            coordinator.canvasViewDidBeginUsingTool(canvas)
+            if noticed { XCTAssertTrue(hold.onHold(places)) }
+            let points = places.enumerated().map { index, place in
+                PKStrokePoint(
+                    location: place, timeOffset: Double(index) * 0.01, size: CGSize(width: 3, height: 3), opacity: 1, force: 1,
+                    azimuth: 0, altitude: .pi / 2)
+            }
+            coordinator.canvasViewDidEndUsingTool(canvas)
+            canvas.drawing.strokes.append(PKStroke(
+                ink: PKInk(.pen, color: .black),
+                path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSinceNow: -0.3 - rest))))
+            coordinator.canvasViewDrawingDidChange(canvas)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        }
+        func drops() -> [CGFloat] {
+            canvas.drawing.strokes.map { abs(($0.path.last?.location.y ?? 0) - ($0.path.first?.location.y ?? 0)) }
+        }
+        draw(rest: 0)
+        XCTAssertEqual(drops().map { $0 > 5 }, [true])
+        draw(rest: 0.8)
+        XCTAssertEqual(drops().map { $0 > 5 }, [true, false])
+        // Noticed while drawing, but PencilKit added the rough stroke all the same.
+        draw(rest: 0.8, noticed: true)
+        XCTAssertEqual(drops().map { $0 > 5 }, [true, false, false])
+        XCTAssertEqual(store.notes.first { $0.id == id }?.drawing.strokes.count, 3)
+    }
+
+    func testShowsWhereTheEraserIs() throws {
+        let old = ToolSettings.load()
+        defer { old.save() }
+        let store = NoteStore()
+        let id = store.add()
+        let note = try XCTUnwrap(store.notes.first { $0.id == id })
+        defer { store.delete(note) }
+        let (window, canvas, _, hold) = try openEditor(with: .eraser, store: store, note: note)
+        defer { window.isHidden = true }
+        XCTAssertFalse(hold.requiresExclusiveTouchType)
+        let mark = try XCTUnwrap(find(TextLayer.self, in: canvas)?.layer.sublayers?.first { $0.name == "eraser" } as? CAShapeLayer)
+        let pencil = FakeTouch(.pencil, at: CGPoint(x: 200, y: 200))
+        hold.touchesBegan([pencil], with: UIEvent())
+        pencil.place = CGPoint(x: 300, y: 250)
+        hold.touchesMoved([pencil], with: UIEvent())
+        XCTAssertEqual(try XCTUnwrap(mark.path?.boundingBox.midX), 300, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(mark.path?.boundingBox.midY), 250, accuracy: 0.1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let picture = XCTAttachment(image: UIGraphicsImageRenderer(size: window.bounds.size).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        })
+        picture.name = "y1 eraser"
+        picture.lifetime = .keepAlways
+        add(picture)
+        hold.touchesEnded([pencil], with: UIEvent())
+        XCTAssertNil(mark.path)
     }
 
     func testTapesMoveWithTheirPageAndCoverIt() throws {

@@ -174,6 +174,11 @@ struct NoteCanvas: UIViewRepresentable {
         private var resizesPicked = false
         /// Turns a drawing that ends with a pause into a clean shape.
         private let hold = HoldRecognizer()
+        /// The stroke being drawn: how many were there before it, when it ended, and whether its shape is there already.
+        private var drawn: (count: Int, ended: Date?, isStraight: Bool)?
+        /// Shows where the eraser is, also while the Pencil only hovers.
+        private let eraserMark = CAShapeLayer()
+        private let hover = UIHoverGestureRecognizer()
         private var tapeViews: [TapeView] = []
         private let markLayers = [CAShapeLayer(), CAShapeLayer()]
         private var pdfPages: PDFPages?
@@ -266,7 +271,17 @@ struct NoteCanvas: UIViewRepresentable {
             hold.space = layer
             hold.delaysTouchesEnded = false
             hold.onHold = { [weak self] in self?.straighten($0) ?? false }
+            hold.onMove = { [weak self] in self?.showEraser(at: $0) }
+            // Otherwise a palm that lands first keeps the Pencil's touches away from it.
+            hold.requiresExclusiveTouchType = false
             canvas.addGestureRecognizer(hold)
+            hover.addTarget(self, action: #selector(hovered))
+            canvas.addGestureRecognizer(hover)
+            eraserMark.name = "eraser"
+            eraserMark.fillColor = UIColor.systemGray.withAlphaComponent(0.25).cgColor
+            eraserMark.strokeColor = UIColor.darkGray.cgColor
+            eraserMark.zPosition = 4
+            layer.layer.addSublayer(eraserMark)
             for (mark, color) in zip(markLayers, [UIColor.systemYellow, .systemOrange]) {
                 mark.fillColor = color.withAlphaComponent(0.35).cgColor
                 // Above the texts and tapes, which are added later.
@@ -291,6 +306,7 @@ struct NoteCanvas: UIViewRepresentable {
         func toolChanged() {
             pick([])
             pendingQuote = nil
+            showEraser(at: nil)
             guard editing != nil else { return }
             DispatchQueue.main.async { self.closeKeyboard() }
         }
@@ -474,7 +490,8 @@ struct NoteCanvas: UIViewRepresentable {
             let types: [UITouch.TouchType] = isTyping ? [.direct, .indirectPointer] : [.direct, .indirectPointer, .pencil]
             pan.allowedTouchTypes = types.map { NSNumber(value: $0.rawValue) }
             hold.allowedTouchTypes = drawing.map { NSNumber(value: $0.rawValue) }
-            hold.isEnabled = editing == nil && parent.tools.tool is PKInkingTool
+            hold.isEnabled = editing == nil && (parent.tools.tool is PKInkingTool || parent.tools.kind == .eraser)
+            hover.isEnabled = parent.tools.kind == .eraser
             (layer.superview as? PKCanvasView)?.drawingGestureRecognizer.isEnabled =
                 editing == nil && !isTyping && !isPicking
         }
@@ -483,11 +500,56 @@ struct NoteCanvas: UIViewRepresentable {
         private func straighten(_ points: [CGPoint]) -> Bool {
             guard let canvas = layer.superview as? PKCanvasView, let tool = parent.tools.tool as? PKInkingTool,
                   let shape = cleanShape(points) else { return false }
+            let before = canvas.drawing
+            drawn = nil
             // Drops the unfinished stroke.
             canvas.drawingGestureRecognizer.isEnabled = false
             canvas.drawingGestureRecognizer.isEnabled = true
-            change(canvas.drawing.appending(PKDrawing(strokes: [shape.stroke(with: tool)])))
+            change(before.appending(PKDrawing(strokes: [shape.stroke(with: tool)])))
+            // PencilKit may still add the rough stroke when the tip is lifted.
+            drawn = (before.strokes.count + 1, Date(), true)
             return true
+        }
+
+        /// Checks a finished stroke again by the times it was recorded with, in case the hold was not noticed while drawing.
+        private func finishStroke(on canvas: PKCanvasView) {
+            guard let drawn, canvas.drawing.strokes.count == drawn.count + 1, let stroke = canvas.drawing.strokes.last,
+                  let tool = parent.tools.tool as? PKInkingTool else { return }
+            self.drawn = nil
+            let lifted = drawn.ended ?? Date()
+            guard lifted.timeIntervalSinceNow > -1 else { return }
+            var strokes = canvas.drawing.strokes
+            strokes.removeLast()
+            if !drawn.isStraight {
+                guard restTime(of: stroke, until: lifted, radius: 8 / canvas.zoomScale) > 0.5,
+                      let shape = cleanShape(stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location }) else { return }
+                strokes.append(shape.stroke(with: tool))
+            }
+            // Not while the canvas is still reporting the stroke.
+            DispatchQueue.main.async {
+                guard canvas.drawing.strokes.last?.path.creationDate == stroke.path.creationDate else { return }
+                self.change(PKDrawing(strokes: strokes))
+            }
+        }
+
+        // MARK: The place of the eraser
+
+        @objc private func hovered() {
+            showEraser(at: [.began, .changed].contains(hover.state) ? hover.location(in: layer) : nil)
+        }
+
+        private func showEraser(at point: CGPoint?) {
+            guard let point, parent.tools.kind == .eraser, let canvas = layer.superview as? PKCanvasView else {
+                eraserMark.path = nil
+                return
+            }
+            let zoom = canvas.zoomScale
+            // One eraser has a width on the page, the other takes every stroke that it touches.
+            let radius = (parent.tools.tool as? PKEraserTool)?.eraserType == .bitmap ? 12 : 8 / zoom
+            eraserMark.lineWidth = 1.5 / zoom
+            eraserMark.contentsScale = 2 * max(zoom, 1)
+            eraserMark.path = CGPath(
+                ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius), transform: nil)
         }
 
         // MARK: Tapes
@@ -982,6 +1044,7 @@ struct NoteCanvas: UIViewRepresentable {
             parent.drawing = canvas.drawing
             // Undo, or a conversion, may have taken the picked strokes away.
             if let picked, picked.drawing != canvas.drawing { pick([]) }
+            finishStroke(on: canvas)
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -992,6 +1055,11 @@ struct NoteCanvas: UIViewRepresentable {
             parent.selected = nil
             // Closes the keyboard when a text field had the focus.
             canvas.becomeFirstResponder()
+            drawn = (canvas.drawing.strokes.count, nil, false)
+        }
+
+        func canvasViewDidEndUsingTool(_ canvas: PKCanvasView) {
+            drawn?.ended = Date()
         }
     }
 }

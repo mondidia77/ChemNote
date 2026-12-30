@@ -49,7 +49,9 @@ func cleanShape(_ raw: [CGPoint]) -> CleanShape? {
     let isChain = corners.count <= 12
         && corners.indices.dropFirst().dropLast().allSatisfy { turn(corners[$0 - 1], corners[$0], corners[$0 + 1]) > 0.44 }
         && averageDistance(points, to: corners) < 0.018 * size
-    return isChain ? CleanShape(points: corners) : nil
+    if isChain { return CleanShape(points: corners) }
+    // A long line drawn by hand is often a little bent.
+    return simplify(points, tolerance: 0.08 * size).count == 2 ? CleanShape(points: [first, level(from: first, to: last)]) : nil
 }
 
 /// Drawn in one go: along the shaft to the tip, back along one side of the head, to the tip and along the other side.
@@ -235,10 +237,19 @@ private func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
 
 // MARK: Noticing the hold
 
+/// How long the tip stayed within `radius` of where the stroke ends, before it was lifted.
+func restTime(of stroke: PKStroke, until lifted: Date, radius: CGFloat) -> TimeInterval {
+    guard let end = stroke.path.last?.location,
+          let arrived = stroke.path.reversed().prefix(while: { distance($0.location, end) <= radius }).last else { return 0 }
+    return lifted.timeIntervalSince(stroke.path.creationDate) - arrived.timeOffset
+}
+
 /// Watches a stroke without taking part in it, and reports it when the tip rests before it is lifted.
 final class HoldRecognizer: UIGestureRecognizer {
     /// Gets the stroke so far, in the coordinates of `space`. Returns whether that ended the stroke.
     var onHold: ([CGPoint]) -> Bool = { _ in false }
+    /// Gets the place of the tip in the same coordinates, or nil once it is gone.
+    var onMove: (CGPoint?) -> Void = { _ in }
     weak var space: UIView?
     /// Everything on the screen, also a resting palm.
     private var down: Set<UITouch> = []
@@ -261,11 +272,13 @@ final class HoldRecognizer: UIGestureRecognizer {
         tip = touch
         points = [touch.location(in: space)]
         rest = touch.location(in: nil)
+        onMove(points[0])
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let tip, touches.contains(tip) else { return }
         points.append(tip.location(in: space))
+        onMove(points.last)
         let location = tip.location(in: nil)
         // A resting hand still trembles.
         guard hypot(location.x - rest.x, location.y - rest.y) > 6 else { return }
@@ -295,6 +308,7 @@ final class HoldRecognizer: UIGestureRecognizer {
     private func stop() {
         timer?.invalidate()
         timer = nil
+        if tip != nil { onMove(nil) }
         tip = nil
         points = []
     }
