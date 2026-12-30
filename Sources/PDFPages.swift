@@ -186,7 +186,7 @@ final class PDFPages {
     }
 
     /// From the coordinates of a page to those of the note, with the same steps as in `draw`.
-    private func transform(at position: Int) -> CGAffineTransform {
+    func transform(at position: Int) -> CGAffineTransform {
         let (source, size, frame) = pages[position]
         return source
             .getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true)

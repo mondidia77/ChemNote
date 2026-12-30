@@ -514,13 +514,25 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "0")
         app.buttons["완료"].tap()
         app.buttons["note"].firstMatch.tap()
+        let reader = app.descendants(matching: .any)["reader"].firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 10))
+        sleep(2)
+        reader.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 160 * reader.frame.width / 700, dy: 128 * reader.frame.width / 700)).press(forDuration: 1.5)
+        sleep(4)
+        let live = XCTAttachment(screenshot: app.screenshot())
+        live.name = "r0 reader on a scan"
+        live.lifetime = .keepAlways
+        add(live)
+        app.buttons["스캔 글자 선택"].tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
+        // A menu that is still open can take the first tap.
+        if !page.waitForExistence(timeout: 3) { app.buttons["스캔 글자 선택"].tap() }
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         let scale = page.frame.width / 700
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
             page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x * scale, dy: y * scale))
         }
-        app.buttons["PDF 텍스트 선택"].tap()
         // Not waiting for the page to be read, the menu comes when it is.
         point(105, 125).press(forDuration: 0.05, thenDragTo: point(230, 128))
         let copy = app.descendants(matching: .any)["복사"].firstMatch
@@ -556,7 +568,19 @@ final class TouchTests: XCTestCase {
             add(shot)
         }
         app.buttons["note"].firstMatch.tap()
+        // Opens in the reader.
+        let reader = app.descendants(matching: .any)["reader"].firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["1 / 2"].waitForExistence(timeout: 5))
+        shoot("v1 reader")
+        let part = reader.frame.width / 700
+        reader.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 150 * part, dy: 135 * part)).press(forDuration: 1.5)
+        let copyText = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Copy", "복사"])).firstMatch
+        XCTAssertTrue(copyText.waitForExistence(timeout: 5))
+        shoot("v2 selected in the reader")
+        app.buttons["펜"].firstMatch.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
+        if !page.waitForExistence(timeout: 3) { app.buttons["펜"].firstMatch.tap() }
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
             page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
@@ -584,6 +608,16 @@ final class TouchTests: XCTestCase {
         sleep(1)
         shoot("c zoomed further")
         XCTAssertGreaterThan(percent(), pinched + 20)
+        // The reader shows the same place at the same size, and gives it back.
+        let before = percent()
+        shoot("v3 canvas before reading")
+        app.buttons["읽기"].tap()
+        sleep(2)
+        shoot("v4 reader at the same place")
+        app.buttons["펜"].firstMatch.tap()
+        sleep(1)
+        shoot("v5 canvas again")
+        XCTAssertLessThan(abs(percent() - before), 4)
         app.buttons["확대/축소"].firstMatch.tap()
         app.buttons["너비에 맞추기"].tap()
         sleep(1)
@@ -595,7 +629,7 @@ final class TouchTests: XCTestCase {
         sleep(1)
         shoot("e erasing undone")
 
-        app.buttons["PDF 텍스트 선택"].tap()
+        app.buttons["스캔 글자 선택"].tap()
         point(112 * scale, 130 * scale).press(forDuration: 0.05, thenDragTo: point(300 * scale, 135 * scale))
         let copy = app.descendants(matching: .any)["복사"].firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))

@@ -2,7 +2,7 @@ import SwiftUI
 import PencilKit
 
 /// The result of one conversion, one line of text per handwritten line.
-struct Formula: Codable, Identifiable {
+struct Formula: Codable, Equatable, Identifiable {
     var id = UUID()
     var text: String
     /// Where the handwriting was. Nil for typed texts and in notes saved before replacing existed.
@@ -96,7 +96,7 @@ struct Tape: Codable, Equatable, Identifiable {
 /// The single long page of notes made before there were pages.
 let notePageSize = CGSize(width: 1400, height: 4000)
 
-struct Note: Codable, Identifiable {
+struct Note: Codable, Equatable, Identifiable {
     var id = UUID()
     var created = Date()
     var title = "새 노트"

@@ -6,7 +6,7 @@ struct NoteEditor: View {
     @AppStorage("provider") private var provider = Provider.claude
     @AppStorage("fingerDraws") private var fingerDraws = !UIPencilInteraction.prefersPencilOnlyDrawing
     @Environment(\.preferredPencilDoubleTapAction) private var doubleTapAction
-    @State private var tools = ToolSettings.load()
+    @State private var tools: ToolSettings
     /// The tool to return to when the Pencil is double-tapped while erasing.
     @State private var toolBeforeEraser = ToolSettings.Kind.pen
     @State private var ref = CanvasRef()
@@ -23,12 +23,56 @@ struct NoteEditor: View {
     @State private var found: [CGRect] = []
     @State private var currentFound = 0
     @State private var isReadingPDF = false
+    /// The page shown by the reader, counted from 0, and the number of pages.
+    @State private var page: (index: Int, count: Int)?
+    @State private var outlineEntries: [OutlineEntry] = []
+    @State private var showingOutline = false
 
     /// Opens with these words marked on the page, unless they are empty.
     init(note: Binding<Note>, find words: String = "") {
         _note = note
         _words = State(initialValue: words)
         _finding = State(initialValue: !words.isEmpty)
+        // A PDF opens for reading, other notes for writing.
+        var tools = ToolSettings.load()
+        if note.wrappedValue.pdfSize != nil {
+            tools.kind = .read
+        } else if [.read, .select].contains(tools.kind) {
+            tools.kind = .pen
+        }
+        _tools = State(initialValue: tools)
+    }
+
+    private var isReading: Bool { tools.kind == .read }
+
+    /// The canvas stays below the reader, so that it keeps its undo steps.
+    private var pages: some View {
+        ZStack(alignment: .bottom) {
+            canvas
+                .opacity(isReading ? 0 : 1)
+                .allowsHitTesting(!isReading)
+            if isReading {
+                PDFReader(
+                    note: note, marks: found, currentMark: currentFound, ref: ref, onPage: { page = ($0, $1) }, onTape: toggle,
+                    onPencil: { tools.kind = .pen })
+                if let page {
+                    Button("\(page.index + 1) / \(page.count)") { showingPages = true }
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.bottom, 16)
+                        .accessibilityHint("페이지 미리보기를 엽니다")
+                }
+            }
+        }
+        .sheet(isPresented: $showingOutline) { outlineList }
+        .task {
+            guard note.pdfSize != nil else { return }
+            let file = note.pdfURL
+            outlineEntries = await Task.detached { outline(of: file) }.value
+        }
     }
 
     private var canvas: some View {
@@ -51,7 +95,7 @@ struct NoteEditor: View {
                     found = []
                 }
             }
-            canvas
+            pages
             if note.formulas.contains(where: { $0.ink == nil }) { formulaList }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -71,6 +115,9 @@ struct NoteEditor: View {
                 Button("찾기", systemImage: "magnifyingglass") { finding = true }
                 Menu("페이지", systemImage: "doc.badge.gearshape") {
                     Button("페이지 미리보기", systemImage: "square.grid.2x2") { showingPages = true }
+                    if !outlineEntries.isEmpty {
+                        Button("목차", systemImage: "list.bullet.indent") { showingOutline = true }
+                    }
                     if note.pdfSize == nil {
                         if let count = note.pageCount {
                             Button("페이지 추가", systemImage: "plus") { note.pageCount = count + 1 }
@@ -101,6 +148,7 @@ struct NoteEditor: View {
             HandoffView(handoff: handoff) { note.formulas.append(Formula(text: $0, area: handoff.area, strokes: handoff.strokes)) }
         }
         .onChange(of: tools) { old, new in
+            if new.kind == .read { selected = nil }
             if new.kind == .eraser, old.kind != .eraser { toolBeforeEraser = old.kind }
             new.save()
         }
@@ -109,7 +157,6 @@ struct NoteEditor: View {
             tools.kind = tools.kind == .eraser ? toolBeforeEraser : .eraser
         }
         .onAppear {
-            if note.pdfSize == nil, tools.kind == .select { tools.kind = .pen }
             if note.pdfSize != nil, PDFPages(url: note.pdfURL) == nil {
                 error = "이 노트의 PDF 파일을 열 수 없습니다. 필기는 그대로 있습니다."
             }
@@ -120,6 +167,28 @@ struct NoteEditor: View {
         .alert("완료하지 못했습니다", isPresented: .isPresent($error), presenting: error) { _ in
             Button("확인") {}
         } message: { Text($0) }
+    }
+
+    private var outlineList: some View {
+        NavigationStack {
+            List(outlineEntries) { entry in
+                Button(entry.title) {
+                    // The pages may be in another order than in the file.
+                    showPage(note.pdfOrder?.firstIndex(of: entry.page) ?? entry.page)
+                    showingOutline = false
+                }
+                .foregroundStyle(.primary)
+                .padding(.leading, CGFloat(entry.level) * 20)
+            }
+            .navigationTitle("목차")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("완료") { showingOutline = false } }
+        }
+    }
+
+    private func toggle(_ tape: Tape) {
+        guard let index = note.tapes?.firstIndex(where: { $0.id == tape.id }) else { return }
+        note.tapes?[index].isHiding.toggle()
     }
 
     /// The conversions that are not on the page yet. The others have a menu there.
@@ -182,23 +251,34 @@ struct NoteEditor: View {
         )
     }
 
+    /// Changes what the canvas shows, and the reader with it.
+    private func move(_ change: (PageCanvas) -> Void) {
+        guard let canvas = ref.view else { return }
+        ref.reader?.moveCanvas()
+        change(canvas)
+        ref.reader?.followCanvas()
+    }
+
     private func showPage(_ index: Int) {
-        guard let canvas = ref.view, note.pageFrames.indices.contains(index) else { return }
-        let bottom = max(canvas.contentSize.height - canvas.bounds.height, 0)
-        let top = note.pageFrames[index].minY * canvas.zoomScale
-        canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: min(top, bottom)), animated: false)
+        let frames = note.pageFrames
+        guard frames.indices.contains(index) else { return }
+        move { canvas in
+            let bottom = max(canvas.contentSize.height - canvas.bounds.height, 0)
+            let top = frames[index].minY * canvas.zoomScale
+            canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: min(top, bottom)), animated: false)
+        }
     }
 
     private func show(_ place: CGRect) {
-        guard let canvas = ref.view else { return }
-        let scale = canvas.zoomScale
-        let area = place.applying(CGAffineTransform(scaleX: scale, y: scale))
-        canvas.scrollRectToVisible(area.insetBy(dx: -40, dy: -80), animated: true)
+        move { canvas in
+            let scale = canvas.zoomScale
+            let area = place.applying(CGAffineTransform(scaleX: scale, y: scale))
+            canvas.scrollRectToVisible(area.insetBy(dx: -40, dy: -80), animated: !isReading)
+        }
     }
 
     private func zoom(_ scale: (PageCanvas) -> CGFloat) {
-        guard let canvas = ref.view else { return }
-        canvas.zoom(to: scale(canvas))
+        move { $0.zoom(to: scale($0)) }
     }
 
     /// Applies a change that can move strokes, then shows the new drawing on the canvas.

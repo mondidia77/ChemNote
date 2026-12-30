@@ -1,3 +1,4 @@
+import PDFKit
 import PencilKit
 import SwiftUI
 import XCTest
@@ -446,6 +447,96 @@ final class ChemNoteTests: XCTestCase {
         let found = try XCTUnwrap(try PDFPages(url: file, order: [1, 0])?.find("BENZENE"))
         XCTAssertEqual(found.count, 1)
         XCTAssertGreaterThan(try XCTUnwrap(found.first).minY, 2016)
+    }
+
+    func testReaderShowsThePDFWithItsWriting() throws {
+        let source = URL.temporaryDirectory.appending(path: "Reader source.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: source) { context in
+            for word in ["First", "Second", "Third"] {
+                context.beginPage()
+                (word as NSString).draw(at: CGPoint(x: 100, y: 100), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
+            }
+        }
+        // As in PDFs of other apps: a turned page, one that shows only a part, and a table of contents.
+        let made = try XCTUnwrap(PDFDocument(url: source))
+        made.page(at: 1)?.rotation = 90
+        made.page(at: 2)?.setBounds(CGRect(x: 50, y: 300, width: 600, height: 650), for: .cropBox)
+        let (root, chapter) = (PDFOutline(), PDFOutline())
+        chapter.label = "Chapter"
+        chapter.destination = PDFDestination(page: try XCTUnwrap(made.page(at: 1)), at: .zero)
+        root.insertChild(chapter, at: 0)
+        made.outlineRoot = root
+        let file = URL.temporaryDirectory.appending(path: "Reader.pdf")
+        XCTAssertTrue(made.write(to: file))
+        XCTAssertEqual(outline(of: file).map(\.title), ["Chapter"])
+        XCTAssertEqual(outline(of: file).map(\.page), [1])
+
+        let store = NoteStore()
+        let id = try XCTUnwrap(store.importPDF(file))
+        var note = try XCTUnwrap(store.notes.first { $0.id == id })
+        defer { store.delete(note) }
+        note.arrangePages([2, 0, 1])
+        let frames = note.pageFrames
+        let pen = PKInkingTool(.pen, color: .red, width: 20)
+        note.drawing = PKDrawing(strokes: frames.map { frame in
+            CleanShape(points: [CGPoint(x: 300, y: frame.minY + 500), CGPoint(x: 700, y: frame.minY + 500)]).stroke(with: pen)
+        })
+        note.tapes = [Tape(frame: CGRect(x: 900, y: frames[1].minY + 700, width: 300, height: 200))]
+        let content = try XCTUnwrap(ReaderContent(note: note))
+        XCTAssertEqual(content.document.pageCount, 3)
+        XCTAssertEqual((0..<3).map { content.document.page(at: $0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) }, ["Third", "First", "Second"])
+        XCTAssertFalse(content.isOutdated(for: note, marks: [], currentMark: 0))
+        XCTAssertTrue(content.isOutdated(for: note, marks: [.zero], currentMark: 0))
+        XCTAssertNotNil(content.tape(at: CGPoint(x: 1000, y: frames[1].minY + 800)))
+
+        // Every page must look as it does on the canvas.
+        for (position, frame) in frames.enumerated() {
+            let size = CGSize(width: 350, height: 350 * frame.height / frame.width)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let page = try XCTUnwrap(content.document.page(at: position))
+            let read = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                let box = page.bounds(for: .cropBox)
+                let width = page.rotation % 180 == 0 ? box.width : box.height
+                context.cgContext.translateBy(x: 0, y: size.height)
+                context.cgContext.scaleBy(x: size.width / width, y: -size.width / width)
+                page.draw(with: .cropBox, to: context.cgContext)
+            }
+            let written = note.capture(frame)
+            let both = UIGraphicsImageRenderer(size: CGSize(width: 720, height: size.height), format: format).image { _ in
+                read.draw(at: .zero)
+                written.draw(in: CGRect(x: 370, y: 0, width: size.width, height: size.height))
+            }
+            let picture = XCTAttachment(image: both)
+            picture.name = "x3 reader and canvas \(position)"
+            picture.lifetime = .keepAlways
+            add(picture)
+            // The red line, a quarter of its size: y 125, x 75 to 175.
+            for (x, isRed) in [(100, true), (150, true), (60, false)] {
+                let color = try pixel(of: read, x: x, y: 125)
+                XCTAssertEqual(color[0] > 200 && color[1] < 100, isRed, "page \(position) at \(x): \(color)")
+            }
+        }
+
+        // A note without a PDF has one made of its paper.
+        var blank = sampleNote()
+        blank.pageCount = 2
+        blank.paper = .grid
+        let made2 = try XCTUnwrap(ReaderContent(note: blank))
+        XCTAssertEqual(made2.document.pageCount, 2)
+        XCTAssertEqual(made2.pages.frames[1].minY, blank.pageFrames[1].minY, accuracy: 1)
+    }
+
+    private func pixel(of image: UIImage, x: Int, y: Int) throws -> [UInt8] {
+        let part = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(part, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Array(bytes[0..<3])
     }
 
     func testReadsAScannedPDF() throws {

@@ -3,6 +3,7 @@ import SwiftUI
 
 extension Tape {
     static let color = UIColor(red: 0.98, green: 0.80, blue: 0.45, alpha: 1)
+    static let edgeColor = UIColor(red: 0.80, green: 0.58, blue: 0.20, alpha: 1)
 }
 
 extension Formula {
@@ -27,6 +28,11 @@ extension Note {
         } else {
             (paper ?? .plain).draw(frame, in: context, size: size, pageCount: pageCount ?? 1)
         }
+        drawWriting(frame, in: context, inkScale: inkScale)
+    }
+
+    /// Draws the handwriting, texts and tapes in a part of the note. The context must be the current one and have the origin of the note.
+    func drawWriting(_ frame: CGRect, in context: CGContext, inkScale: CGFloat) {
         if drawing.strokes.contains(where: { $0.renderBounds.intersects(frame) }) {
             drawing.ink(in: frame, scale: inkScale).draw(in: frame)
         }
@@ -39,6 +45,13 @@ extension Note {
     }
 
     private var pdf: PDFPages? { pdfSize == nil ? nil : PDFPages(url: pdfURL, order: pdfOrder) }
+
+    /// The empty pages of a note without a PDF, for the reader. Written once for each kind and number of pages.
+    func paperPDF() throws -> URL {
+        let empty = Note(title: "Paper \((paper ?? .plain).rawValue) \(pageCount ?? 0)", pageCount: pageCount, paper: paper)
+        let file = URL.temporaryDirectory.appending(path: "\(empty.title).pdf")
+        return try FileManager.default.fileExists(atPath: file.path) ? file : empty.writePDF()
+    }
 
     /// A small picture of a page. Of a very long page only the top.
     func thumbnail(of page: Int) -> UIImage? {

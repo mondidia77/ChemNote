@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 /// Lets the editor read the scroll position of the live canvas.
 final class CanvasRef {
     weak var view: PageCanvas?
+    /// Shown instead of the canvas while reading.
+    weak var reader: PDFReader.Coordinator?
 }
 
 /// A canvas that can be zoomed out until the page fits its width.
@@ -37,6 +39,9 @@ final class PageCanvas: PKCanvasView {
         let middle = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
         zoom(to: scale, keeping: pagePoint(at: middle), at: middle)
     }
+
+    /// Zooms and puts a point of the page in the top left corner.
+    func show(_ point: CGPoint, zoom: CGFloat) { self.zoom(to: zoom, keeping: point, at: .zero) }
 
     private func pagePoint(at point: CGPoint) -> CGPoint {
         CGPoint(x: (contentOffset.x + point.x) / zoomScale, y: (contentOffset.y + point.y) / zoomScale)
@@ -280,7 +285,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         private var isLassoing: Bool { parent.tools.kind == .lasso }
         /// Tools whose drags are handled here instead of by the canvas.
-        private var isPicking: Bool { isLassoing || isTaping || parent.tools.kind == .select }
+        private var isPicking: Bool { isLassoing || isTaping || [.select, .read].contains(parent.tools.kind) }
         private var isTaping: Bool { parent.tools.kind == .tape }
 
         func toolChanged() {
@@ -1004,7 +1009,7 @@ final class TapeView: UIView {
         let edge = CAShapeLayer()
         edge.path = UIBezierPath(rect: bounds.insetBy(dx: 1, dy: 1)).cgPath
         edge.fillColor = nil
-        edge.strokeColor = UIColor(red: 0.80, green: 0.58, blue: 0.20, alpha: 1).cgColor
+        edge.strokeColor = Tape.edgeColor.cgColor
         edge.lineWidth = 1.5
         if !tape.isHiding { edge.lineDashPattern = [6, 4] }
         layer.addSublayer(edge)

@@ -4,23 +4,25 @@ import PencilKit
 /// The chosen writing tool. Kept for the next note and the next launch.
 struct ToolSettings: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case pen, highlighter, eraser, lasso, text, tape, select
+        case read, pen, highlighter, eraser, lasso, text, tape, select
 
         var name: String {
             switch self {
+            case .read: "읽기"
             case .pen: "펜"
             case .highlighter: "형광펜"
             case .eraser: "지우개"
             case .lasso: "올가미"
             case .text: "텍스트"
             case .tape: "가림 테이프"
-            case .select: "PDF 텍스트 선택"
+            case .select: "스캔 글자 선택"
             }
         }
 
         /// Nil for the tools drawn by `PenIcon`.
         var icon: String? {
             switch self {
+            case .read: "book"
             case .pen, .highlighter: nil
             case .eraser: "eraser"
             case .lasso: "lasso"
@@ -92,7 +94,7 @@ struct ToolSettings: Codable, Equatable {
                 inkType, color: UIColor(Color(hex: color)).withAlphaComponent(kind == .highlighter ? 0.4 : 1), width: points)
         case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.bitmap, width: 24)
         // The canvas does not draw with these.
-        case .lasso, .text, .tape, .select: PKLassoTool()
+        case .read, .lasso, .text, .tape, .select: PKLassoTool()
         }
     }
 
@@ -148,6 +150,8 @@ struct ToolBar: View {
                 }
                 if settings.kind != .text { separator }
                 switch settings.kind {
+                case .read:
+                    hint("글자를 길게 누르면 선택됩니다. 펜슬을 대거나 펜을 고르면 쓸 수 있습니다.")
                 case .pen, .highlighter:
                     colors
                     separator
@@ -168,7 +172,7 @@ struct ToolBar: View {
                     Button("모두 보기") { hideTapes(false) }.disabled(tapes?.contains(where: \.isHiding) != true)
                     hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 누르면 떼어집니다.")
                 case .select:
-                    hint("PDF 글자 위를 끌면 복사할 수 있습니다. 스캔한 PDF는 글자를 읽는 데 몇 초 걸립니다.")
+                    hint("읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.")
                 }
             }
             .padding(.horizontal, 12)
