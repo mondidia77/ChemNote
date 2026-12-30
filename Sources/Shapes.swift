@@ -237,9 +237,13 @@ private func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
 
 /// Watches a stroke without taking part in it, and reports it when the tip rests before it is lifted.
 final class HoldRecognizer: UIGestureRecognizer {
-    /// Gets the stroke so far, in the coordinates of `space`.
-    var onHold: ([CGPoint]) -> Void = { _ in }
+    /// Gets the stroke so far, in the coordinates of `space`. Returns whether that ended the stroke.
+    var onHold: ([CGPoint]) -> Bool = { _ in false }
     weak var space: UIView?
+    /// Everything on the screen, also a resting palm.
+    private var down: Set<UITouch> = []
+    /// The one that draws.
+    private var tip: UITouch?
     private var points: [CGPoint] = []
     private var rest = CGPoint.zero
     private var timer: Timer?
@@ -248,38 +252,56 @@ final class HoldRecognizer: UIGestureRecognizer {
     override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard points.isEmpty, touches.count == 1, let touch = touches.first else {
-            // Two fingers scroll or zoom.
-            state = .failed
-            return
-        }
+        down.formUnion(touches)
+        // The palm can land before or after the Pencil.
+        if tip?.type == .pencil { return }
+        stop()
+        // Two fingers scroll or zoom.
+        guard let touch = touches.first(where: { $0.type == .pencil }) ?? (down.count == 1 ? down.first : nil) else { return }
+        tip = touch
         points = [touch.location(in: space)]
         rest = touch.location(in: nil)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch = touches.first else { return }
-        points.append(touch.location(in: space))
-        let location = touch.location(in: nil)
+        guard let tip, touches.contains(tip) else { return }
+        points.append(tip.location(in: space))
+        let location = tip.location(in: nil)
         // A resting hand still trembles.
-        guard hypot(location.x - rest.x, location.y - rest.y) > 4 else { return }
+        guard hypot(location.x - rest.x, location.y - rest.y) > 6 else { return }
         rest = location
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.6, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.onHold(self.points)
+                if self.onHold(self.points) { self.stop() }
             }
         }
+        // The default mode stands still while a scroll view, such as the canvas, follows a touch.
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches) }
+
+    private func lift(_ touches: Set<UITouch>) {
+        down.subtract(touches)
+        if let tip, touches.contains(tip) { stop() }
+        // Not before, or the next stroke is missed while the palm stays down.
+        if down.isEmpty { state = .failed }
+    }
+
+    private func stop() {
+        timer?.invalidate()
+        timer = nil
+        tip = nil
+        points = []
+    }
 
     override func reset() {
         super.reset()
-        timer?.invalidate()
-        timer = nil
-        points = []
+        stop()
+        down = []
     }
 }

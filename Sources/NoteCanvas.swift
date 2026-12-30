@@ -265,7 +265,7 @@ struct NoteCanvas: UIViewRepresentable {
             pickedOutline.layer.zPosition = 3
             hold.space = layer
             hold.delaysTouchesEnded = false
-            hold.onHold = { [weak self] in self?.straighten($0) }
+            hold.onHold = { [weak self] in self?.straighten($0) ?? false }
             canvas.addGestureRecognizer(hold)
             for (mark, color) in zip(markLayers, [UIColor.systemYellow, .systemOrange]) {
                 mark.fillColor = color.withAlphaComponent(0.35).cgColor
@@ -479,14 +479,15 @@ struct NoteCanvas: UIViewRepresentable {
                 editing == nil && !isTyping && !isPicking
         }
 
-        /// Replaces the stroke that is being drawn when it looks like a shape.
-        private func straighten(_ points: [CGPoint]) {
+        /// Replaces the stroke that is being drawn when it looks like a shape, and returns whether it did.
+        private func straighten(_ points: [CGPoint]) -> Bool {
             guard let canvas = layer.superview as? PKCanvasView, let tool = parent.tools.tool as? PKInkingTool,
-                  let shape = cleanShape(points) else { return }
+                  let shape = cleanShape(points) else { return false }
             // Drops the unfinished stroke.
             canvas.drawingGestureRecognizer.isEnabled = false
             canvas.drawingGestureRecognizer.isEnabled = true
             change(canvas.drawing.appending(PKDrawing(strokes: [shape.stroke(with: tool)])))
+            return true
         }
 
         // MARK: Tapes

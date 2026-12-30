@@ -393,6 +393,66 @@ final class ChemNoteTests: XCTestCase {
         }
     }
 
+    private final class FakeTouch: UITouch {
+        let kind: UITouch.TouchType
+        var place: CGPoint
+        init(_ kind: UITouch.TouchType, at place: CGPoint) {
+            self.kind = kind
+            self.place = place
+            super.init()
+        }
+        override var type: UITouch.TouchType { kind }
+        override func location(in view: UIView?) -> CGPoint { place }
+    }
+
+    func testNoticesAHeldPencilWhileThePalmRests() {
+        let hold = HoldRecognizer()
+        var held: [[CGPoint]] = []
+        hold.onHold = {
+            held.append($0)
+            return true
+        }
+        let event = UIEvent()
+        func wait(_ seconds: TimeInterval) {
+            // The mode of the run loop while a scroll view follows a touch.
+            let end = Date(timeIntervalSinceNow: seconds)
+            while Date() < end { RunLoop.main.run(mode: .tracking, before: Date(timeIntervalSinceNow: 0.05)) }
+        }
+        func draw(_ kind: UITouch.TouchType) -> FakeTouch {
+            let tip = FakeTouch(kind, at: .zero)
+            hold.touchesBegan([tip], with: event)
+            for step in 1...10 {
+                tip.place.x = CGFloat(step) * 20
+                hold.touchesMoved([tip], with: event)
+            }
+            return tip
+        }
+        let palm = [FakeTouch(.direct, at: CGPoint(x: 300, y: 300)), FakeTouch(.direct, at: CGPoint(x: 340, y: 320))]
+        hold.touchesBegan([palm[0]], with: event)
+        // Twice, because the palm stays down between two strokes.
+        for count in 1...2 {
+            let pencil = draw(.pencil)
+            if count == 1 { hold.touchesBegan([palm[1]], with: event) }
+            wait(0.8)
+            XCTAssertEqual(held.count, count)
+            XCTAssertEqual(held.last?.count, 11)
+            // Reported only once.
+            pencil.place.x += 30
+            hold.touchesMoved([pencil], with: event)
+            wait(0.8)
+            XCTAssertEqual(held.count, count)
+            hold.touchesEnded([pencil], with: event)
+        }
+        // Lifted without a rest.
+        hold.touchesEnded([draw(.pencil)], with: event)
+        wait(0.8)
+        XCTAssertEqual(held.count, 2)
+        // A finger beside others does not draw.
+        _ = draw(.direct)
+        wait(0.8)
+        XCTAssertEqual(held.count, 2)
+    }
+
     func testTapesMoveWithTheirPageAndCoverIt() throws {
         var note = sampleNote()
         note.pageCount = 2
