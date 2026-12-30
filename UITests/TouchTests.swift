@@ -85,6 +85,9 @@ final class TouchTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         let restore = app.descendants(matching: .any)["필기로 되돌리기"].firstMatch
         let replace = app.buttons["텍스트로 교체"]
+        func press(_ keys: String...) {
+            for key in keys { keyboard.keys[key].firstMatch.tap() }
+        }
         func expectText(_ text: String) {
             point(420, 90).tap()
             XCTAssertTrue(restore.waitForExistence(timeout: 5))
@@ -101,26 +104,26 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(restore.waitForExistence(timeout: 5))
         point(420, 90).doubleTap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        app.typeText(" OK")
+        press("o", "k")
         sleep(1)
         shoot("t1 typed")
         point(200, 200).tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
         sleep(1)
         shoot("t2 closed without a dot")
-        expectText("H₂O OK")
+        expectText("H₂Ook")
 
         // Emptying a text keeps the old one.
         point(420, 90).doubleTap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6))
+        press("delete", "delete", "delete", "delete", "delete")
         point(200, 200).tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
-        expectText("H₂O OK")
+        expectText("H₂Ook")
 
         point(440, 590).doubleTap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        app.typeText("er")
+        press("e", "r")
         sleep(1)
         shoot("t3 low text above the keyboard")
     }
