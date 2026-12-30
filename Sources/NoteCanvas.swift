@@ -342,8 +342,8 @@ struct NoteCanvas: UIViewRepresentable {
             for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
             closingTap.isEnabled = editing != nil
             // With the text tool the Pencil writes text, so only a finger moves texts.
-            pan.allowedTouchTypes = (isTyping ? [.direct, .indirectPointer] : [.direct, .indirectPointer, .pencil])
-                .map { NSNumber(value: $0.rawValue) } as [NSNumber]
+            let types: [UITouch.TouchType] = isTyping ? [.direct, .indirectPointer] : [.direct, .indirectPointer, .pencil]
+            pan.allowedTouchTypes = types.map { NSNumber(value: $0.rawValue) }
             (layer.superview as? PKCanvasView)?.drawingGestureRecognizer.isEnabled = editing == nil && !isTyping
         }
 
