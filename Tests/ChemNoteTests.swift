@@ -485,7 +485,8 @@ final class ChemNoteTests: XCTestCase {
         /// A stroke that took 0.3 seconds, the way PencilKit reports it.
         func draw(rest: TimeInterval, noticed: Bool = false) {
             coordinator.canvasViewDidBeginUsingTool(canvas)
-            if noticed { XCTAssertTrue(hold.onHold(places)) }
+            // Touches that report another place than the ink must not move the shape there.
+            if noticed { XCTAssertTrue(hold.onHold(places.map { CGPoint(x: $0.x + 500, y: $0.y + 900) })) }
             let points = places.enumerated().map { index, place in
                 PKStrokePoint(
                     location: place, timeOffset: Double(index) * 0.01, size: CGSize(width: 3, height: 3), opacity: 1, force: 1,
@@ -509,7 +510,11 @@ final class ChemNoteTests: XCTestCase {
         draw(rest: 0.8, noticed: true)
         XCTAssertEqual(drops().map { $0 > 5 }, [true, false, false])
         XCTAssertEqual(store.notes.first { $0.id == id }?.drawing.strokes.count, 3)
-        XCTAssertEqual(ShapeLog.lines.prefix(3).map { $0.hasSuffix("보정함") }, [true, true, false])
+        XCTAssertEqual(ShapeLog.lines.prefix(3).map { $0.contains("보정함") }, [true, true, false])
+        for stroke in canvas.drawing.strokes {
+            XCTAssertEqual(stroke.renderBounds.midX, 250, accuracy: 5)
+            XCTAssertEqual(stroke.renderBounds.midY, 306, accuracy: 10)
+        }
         canvas.undoManager?.undo()
         XCTAssertEqual(drops().map { $0 > 5 }, [true, false, true])
     }

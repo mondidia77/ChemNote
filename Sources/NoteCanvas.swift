@@ -555,20 +555,59 @@ struct NoteCanvas: UIViewRepresentable {
             shapePreview.path = nil
             let points = strokes[index].path.interpolatedPoints(by: .distance(3)).map { $0.location }
             let rest = restTime(of: strokes[index], until: lifted, radius: 8 / canvas.zoomScale)
-            guard let shape = drawn.shape ?? (rest > 0.5 ? cleanShape(points) : nil) else {
+            let rough = strokes[index]
+            // From the stroke itself, because the coordinates of the touches can differ from those of the ink.
+            let noticed = drawn.shape?.applying(rough.transform.inverted())
+            guard noticed != nil || rest > 0.5, let shape = cleanShape(points) ?? noticed?.moved(onto: points) else {
                 ShapeLog.add(points, noticed: false, rest: rest, result: rest > 0.5 ? "모양 없음" : "멈춤 없음")
                 return
             }
-            let clean = shape.stroke(with: tool)
+            let clean = shape.stroke(with: tool, like: rough)
             strokes[index] = clean
             change(PKDrawing(strokes: strokes))
-            Task { [weak canvas] in
+            Task { [weak self, weak canvas] in
                 try? await Task.sleep(for: .milliseconds(500))
                 let isThere = canvas?.drawing.strokes.contains {
                     abs($0.path.creationDate.timeIntervalSince(clean.path.creationDate)) < 0.001
                 } == true
-                ShapeLog.add(points, noticed: drawn.shape != nil, rest: rest, result: isThere ? "보정함" : "보정이 되돌려짐")
+                let shift = noticed.map { shape in
+                    let away = shape.moved(onto: points)
+                    return " · 어긋남 \(Int(away.points[0].x - shape.points[0].x)), \(Int(away.points[0].y - shape.points[0].y))"
+                } ?? ""
+                let turned = rough.transform.isIdentity ? "" : " · 변환 \(String(format: "%.2f", rough.transform.a))"
+                let look = "\(tool.inkType.rawValue.split(separator: ".").last ?? "") \(String(format: "%.1f", clean.path.first?.size.width ?? 0))pt"
+                ShapeLog.add(
+                    points, noticed: drawn.shape != nil, rest: rest,
+                    result: (isThere ? "보정함" : "보정이 되돌려짐") + " · \(look)\(shift)\(turned) · "
+                        + (self?.visibility(of: shape.applying(rough.transform), in: tool.color) ?? ""))
             }
+        }
+
+        /// Whether the screen really shows the ink of a shape. For the record in the settings.
+        private func visibility(of shape: CleanShape, in color: UIColor) -> String {
+            guard let canvas = layer.superview as? PKCanvasView, shape.points.count > 1 else { return "" }
+            let middle = CGPoint(x: (shape.points[0].x + shape.points[1].x) / 2, y: (shape.points[0].y + shape.points[1].y) / 2)
+            let place = layer.convert(middle, to: canvas)
+            guard canvas.bounds.contains(place) else { return "화면 밖" }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let area = CGRect(x: place.x - 6, y: place.y - 6, width: 12, height: 12)
+            let picture = UIGraphicsImageRenderer(bounds: area, format: format).image { _ in
+                canvas.drawHierarchy(in: canvas.bounds, afterScreenUpdates: false)
+            }
+            let side = 24
+            var bytes = [UInt8](repeating: 0, count: side * side * 4)
+            guard let image = picture.cgImage, let context = CGContext(
+                data: &bytes, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return "" }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            var ink: (red: CGFloat, green: CGFloat, blue: CGFloat) = (0, 0, 0)
+            color.getRed(&ink.red, green: &ink.green, blue: &ink.blue, alpha: nil)
+            let isShown = stride(from: 0, to: bytes.count, by: 4).contains { index in
+                abs(CGFloat(bytes[index]) / 255 - ink.red) < 0.35 && abs(CGFloat(bytes[index + 1]) / 255 - ink.green) < 0.35
+                    && abs(CGFloat(bytes[index + 2]) / 255 - ink.blue) < 0.35
+            }
+            return isShown ? "화면에 보임" : "화면에 안 보임"
         }
 
         // MARK: The place of the eraser

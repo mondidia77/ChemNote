@@ -7,7 +7,22 @@ struct CleanShape {
     /// Sharp corners at the points, or a smooth curve through them.
     var hasCorners = true
 
-    func stroke(with tool: PKInkingTool) -> PKStroke {
+    /// Where to draw it when it was found at another place than the stroke with these points.
+    func moved(onto points: [CGPoint]) -> CleanShape {
+        let (here, there) = (bounds(self.points), bounds(points))
+        return applying(CGAffineTransform(translationX: there.midX - here.midX, y: there.midY - here.midY))
+    }
+
+    func applying(_ transform: CGAffineTransform) -> CleanShape {
+        CleanShape(points: points.map { $0.applying(transform) }, hasCorners: hasCorners)
+    }
+
+    /// Looks like the rough stroke when there is one, and has its coordinates. How wide and dark ink is also depends on how the pen was held.
+    func stroke(with tool: PKInkingTool, like rough: PKStroke? = nil) -> PKStroke {
+        let typical = rough.flatMap { stroke -> PKStrokePoint? in
+            let points = stroke.path.sorted { $0.size.width < $1.size.width }
+            return points.isEmpty ? nil : points[points.count / 2]
+        }
         var locations = points
         if hasCorners {
             // The path is a spline. It only reaches a point that is there three times.
@@ -24,12 +39,13 @@ struct CleanShape {
         }
         let controlPoints = locations.enumerated().map { index, location in
             PKStrokePoint(
-                location: location, timeOffset: Double(index) * 0.01, size: CGSize(width: tool.width, height: tool.width),
-                opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+                location: location, timeOffset: Double(index) * 0.01,
+                size: typical?.size ?? CGSize(width: tool.width, height: tool.width), opacity: typical?.opacity ?? 1,
+                force: typical?.force ?? 1, azimuth: typical?.azimuth ?? 0, altitude: typical?.altitude ?? .pi / 2)
         }
         return PKStroke(
-            ink: PKInk(tool.inkType, color: tool.color),
-            path: PKStrokePath(controlPoints: controlPoints, creationDate: Date()))
+            ink: rough?.ink ?? PKInk(tool.inkType, color: tool.color),
+            path: PKStrokePath(controlPoints: controlPoints, creationDate: Date()), transform: rough?.transform ?? .identity)
     }
 }
 

@@ -547,6 +547,112 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(UIPasteboard.general.hasStrings)
     }
 
+    func testStraightensOnShortAndLongPDFs() throws {
+        for count in [1, 150] {
+            let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
+                for page in 1...count {
+                    context.beginPage()
+                    ("Page \(page)" as NSString).draw(at: CGPoint(x: 60, y: 30), withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
+                }
+            }
+            let app = XCUIApplication()
+            app.launchEnvironment["NOTE_PDF"] = pdf.base64EncodedString()
+            app.launchArguments = ["-fingerDraws", "<true/>"]
+            XCUIDevice.shared.orientation = .landscapeLeft
+            app.launch()
+            func shoot(_ name: String) {
+                sleep(1)
+                let shot = XCTAttachment(screenshot: app.screenshot())
+                shot.name = "w\(count) \(name)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+            app.buttons["note"].firstMatch.tap()
+            let counter = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " / \(count)")).firstMatch
+            XCTAssertTrue(counter.waitForExistence(timeout: 10))
+            let page = app.descendants(matching: .any)["page"].firstMatch
+            func draw(_ y: CGFloat, holds: Bool) {
+                let corner = page.coordinate(withNormalizedOffset: .zero)
+                let (from, to) = (corner.withOffset(CGVector(dx: 100, dy: y)), corner.withOffset(CGVector(dx: 400, dy: y + 15)))
+                if holds {
+                    from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 1.5)
+                } else {
+                    from.press(forDuration: 0.05, thenDragTo: to)
+                }
+            }
+            for place in count == 1 ? ["top"] : ["top", "deep"] {
+                if place == "deep" {
+                    app.buttons["읽기"].tap()
+                    counter.tap()
+                    sleep(1)
+                    for _ in 0..<4 { app.collectionViews.firstMatch.swipeUp(velocity: .fast) }
+                    sleep(1)
+                    app.collectionViews.firstMatch.cells.element(boundBy: 2).tap()
+                    sleep(1)
+                }
+                app.buttons["펜"].firstMatch.tap()
+                XCTAssertTrue(page.waitForExistence(timeout: 5))
+                draw(150, holds: false)
+                shoot("\(place) 1 not held")
+                draw(220, holds: true)
+                shoot("\(place) 2 held")
+                draw(290, holds: true)
+                shoot("\(place) 3 held again")
+                app.buttons["읽기"].tap()
+                sleep(1)
+                shoot("\(place) 4 reading")
+            }
+            app.terminate()
+        }
+    }
+
+    func testStraightenedStrokesLookLikeTheDrawnOnes() throws {
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
+            context.beginPage()
+            UIColor(white: 0.85, alpha: 1).setFill()
+            context.fill(CGRect(x: 120, y: 0, width: 60, height: 842))
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_PDF"] = pdf.base64EncodedString()
+        app.launchArguments = ["-fingerDraws", "<true/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["note"].firstMatch.tap()
+        let pen = app.buttons["펜"].firstMatch
+        XCTAssertTrue(pen.waitForExistence(timeout: 10))
+        pen.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 5))
+        let corner = page.coordinate(withNormalizedOffset: .zero)
+        for (index, name) in ["볼펜", "만년필", "연필", "펜"].enumerated() {
+            pen.tap()
+            let kind = app.buttons.matching(NSPredicate(format: "label == %@", name))
+            XCTAssertTrue(app.buttons["볼펜"].firstMatch.waitForExistence(timeout: 5))
+            kind.element(boundBy: kind.count - 1).tap()
+            corner.withOffset(CGVector(dx: 800, dy: 500)).tap()
+            sleep(1)
+            let y = 60 + CGFloat(index) * 120
+            corner.withOffset(CGVector(dx: 60, dy: y))
+                .press(forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: 460, dy: y + 15)))
+            corner.withOffset(CGVector(dx: 60, dy: y + 50)).press(
+                forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: 460, dy: y + 65)), withVelocity: .default,
+                thenHoldForDuration: 1.5)
+            sleep(1)
+        }
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "z1 pens"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["노트 목록"].firstMatch.tap()
+        app.buttons["설정"].firstMatch.tap()
+        XCTAssertTrue(app.switches["손가락으로 필기"].firstMatch.waitForExistence(timeout: 5))
+        for _ in 0..<3 { app.collectionViews.firstMatch.swipeUp() }
+        let log = XCTAttachment(screenshot: app.screenshot())
+        log.name = "z2 log"
+        log.lifetime = .keepAlways
+        add(log)
+    }
+
     func testPDFZoomToolsRenameAndSettings() throws {
         continueAfterFailure = false
         let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 500)).pdfData { context in
