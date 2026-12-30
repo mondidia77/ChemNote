@@ -61,15 +61,22 @@ final class ChemNoteTests: XCTestCase {
         let phenol = try XCTUnwrap(Chemistry.read("Oc1ccccc1"))
         XCTAssertEqual(Chemistry.change(phenol, "element", 0, "N")?.atoms[0].hydrogens, 2)
         XCTAssertEqual(Chemistry.change(phenol, "charge", 0, -1)?.atoms[0].charge, -1)
-        XCTAssertEqual(Chemistry.change(phenol, "attach", 4, "C")?.atoms.count, 8)
-        // Replaces OH, without a warning about the N.
-        let nitrobenzene = try XCTUnwrap(Chemistry.change(phenol, "replace", 0, "[N+](=O)[O-]"))
-        XCTAssertEqual(nitrobenzene.atoms.map(\.label).sorted(), ["C", "C", "C", "C", "C", "C", "N", "O", "O"])
-        XCTAssertEqual(nitrobenzene.warnings, [])
+        // Drawn from an atom to the right, without moving the others.
+        let longer = try XCTUnwrap(Chemistry.change(phenol, "attach", 4, ["group": "C", "element": "Cl", "angle": 0] as [String: Any]))
+        XCTAssertEqual(longer.atoms.last?.label, "Cl")
+        XCTAssertEqual(longer.atoms[7].x - longer.atoms[4].x, 1, accuracy: 0.01)
+        XCTAssertEqual(longer.atoms[1].x - longer.atoms[0].x, phenol.atoms[1].x - phenol.atoms[0].x, accuracy: 0.01)
+        // Replaces OH, but is added to an atom of the ring. No warning about the N.
+        for (atom, count) in [(0, 9), (4, 10)] {
+            let nitro = try XCTUnwrap(Chemistry.change(phenol, "group", atom, "[N+](=O)[O-]"))
+            XCTAssertEqual(nitro.atoms.count, count)
+            XCTAssertEqual(nitro.warnings, [])
+        }
         XCTAssertEqual(Chemistry.change(phenol, "removeAtom", 0)?.atoms.count, 6)
         XCTAssertEqual(Chemistry.change(phenol, "removeBond", 0)?.bonds.count, 6)
         XCTAssertEqual(Chemistry.change(phenol, "connect", 0, 3)?.bonds.count, 8)
-        XCTAssertEqual(Chemistry.change(phenol, "order", 0, 2)?.warnings.count, 1)
+        XCTAssertEqual(Chemistry.change(phenol, "nextOrder", 0)?.warnings.count, 1)
+        XCTAssertEqual(Chemistry.change(phenol, "clean", 0)?.atoms.count, 7)
         XCTAssertNil(Chemistry.change(try XCTUnwrap(Chemistry.read("O")), "removeAtom", 0))
 
         // Kept with the note, resized like a text, and not found as words.
@@ -117,6 +124,30 @@ final class ChemNoteTests: XCTestCase {
         shot.name = "s0 drawn caffeine"
         shot.lifetime = .keepAlways
         add(shot)
+
+        // The second reading on the iPad made one atom of the two that both rings share. Such a reading keeps its places,
+        // so that the missing atom can be put where it was drawn.
+        let merged = StructureReading(
+            atoms: atoms.filter { $0.id != 5 },
+            bonds: bonds.filter { !($0.from == 4 && $0.to == 5) }.map {
+                .init(from: $0.from == 5 ? 4 : $0.from, to: $0.to == 5 ? 4 : $0.to, order: [[11, 12]: 2, [12, 13]: 1, [13, 5]: 2][[$0.from, $0.to]] ?? $0.order, wedge: 0)
+            }, uncertain: [])
+        var repaired = try XCTUnwrap(Chemistry.read(merged))
+        XCTAssertEqual(repaired.warnings, ["C 원자의 결합이 5개로 너무 많습니다.", "N 원자의 결합이 4개로 너무 많습니다."])
+        XCTAssertGreaterThan(repaired.atoms[12].x, repaired.atoms[3].x)
+        func bond(_ a: Int, _ b: Int) throws -> Int {
+            try XCTUnwrap(repaired.bonds.firstIndex { Set([$0.from, $0.to]) == [a, b] })
+        }
+        repaired = try XCTUnwrap(Chemistry.change(repaired, "removeBond", bond(3, 4)))
+        repaired = try XCTUnwrap(Chemistry.change(repaired, "removeBond", bond(3, 11)))
+        repaired = try XCTUnwrap(Chemistry.change(repaired, "attach", 3, ["group": "C", "angle": Double.pi / 2] as [String: Any]))
+        repaired = try XCTUnwrap(Chemistry.change(repaired, "connect", 13, 4))
+        repaired = try XCTUnwrap(Chemistry.change(repaired, "connect", 13, 11))
+        for (a, b) in [(3, 13), (9, 10), (9, 10), (10, 11)] {
+            repaired = try XCTUnwrap(Chemistry.change(repaired, "nextOrder", bond(a, b)))
+        }
+        XCTAssertEqual(repaired.warnings, [])
+        XCTAssertEqual(Chemistry.read(repaired.smiles)?.smiles, Chemistry.read(caffeine.smiles)?.smiles)
 
         // Nothing is guessed from an empty list, a missing atom or a placeholder.
         XCTAssertNil(Chemistry.read(StructureReading(atoms: [], bonds: [], uncertain: [])))

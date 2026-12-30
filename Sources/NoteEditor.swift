@@ -343,7 +343,14 @@ struct NoteEditor: View {
                 defer { busy = false }
                 do {
                     let reading = try await recognizeStructure(png: png, using: provider)
-                    check(Chemistry.read(reading), uncertain: reading.uncertain, png: png, area: ink.bounds)
+                    let structure = Chemistry.read(reading)
+                    // Impossible bonds are more often misread than drawn, so the AI looks once more.
+                    if let problems = structure?.warnings, !problems.isEmpty,
+                       let again = try? await recognizeStructure(png: png, using: provider, problems: problems),
+                       let second = Chemistry.read(again), second.warnings.count < problems.count {
+                        return check(second, uncertain: again.uncertain, png: png, area: ink.bounds)
+                    }
+                    check(structure, uncertain: reading.uncertain, png: png, area: ink.bounds)
                 } catch {
                     self.error = error.localizedDescription
                 }

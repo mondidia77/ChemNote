@@ -1,5 +1,7 @@
 // Reads, checks and changes one molecule for Structure.swift. Runs after openchemlib.js, without a browser.
 
+const hasTooManyBonds = (m, atom) => m.getOccupiedValence(atom) > m.getMaxValence(atom);
+
 function describe(m) {
   m.ensureHelperArrays(Molecule.cHelperRings);
   if (!m.getAllAtoms()) return null;
@@ -13,7 +15,7 @@ function describe(m) {
       x: m.getAtomX(i) / unit, y: m.getAtomY(i) / unit, charge: m.getAtomCharge(i), bonds, hydrogens: m.getImplicitHydrogens(i),
       label: (mass || '') + label,
       // Molecule.validate() also refuses good ions such as [NH4+].
-      hasTooManyBonds: bonds > m.getMaxValence(i),
+      hasTooManyBonds: hasTooManyBonds(m, i),
     });
   }
   const bonds = [];
@@ -108,43 +110,82 @@ function readDrawing(json) {
     const type = order > 1 || !wedge ? bondTypes[order - 1] : wedge > 0 ? Molecule.cBondTypeUp : Molecule.cBondTypeDown;
     m.setBondType(m.addBond(index[from], index[to]), type);
   }
-  redraw(m, atoms.length);
+  m.ensureHelperArrays(Molecule.cHelperRings);
+  // Something was misread. As it was drawn, the mistake is easier to find.
+  if (!atoms.some((_, atom) => hasTooManyBonds(m, atom))) redraw(m, atoms.length);
   return describe(m);
 }
 
 const bondTypes = [Molecule.cBondTypeSingle, Molecule.cBondTypeDouble, Molecule.cBondTypeTriple];
 
-function addGroup(m, group) {
-  const start = m.getAllAtoms();
-  m.addMolecule(Molecule.fromSmiles(group));
-  // The N of a nitro group counts as a radical while its bond is missing.
-  m.setAtomRadical(start, 0);
+/** The other ends of the bonds of an atom. */
+function neighbors(m, atom) {
+  const found = [];
+  for (let i = 0; i < m.getAllBonds(); i++) {
+    const ends = [m.getBondAtom(0, i), m.getBondAtom(1, i)];
+    if (ends.includes(atom)) found.push(ends[0] === atom ? ends[1] : ends[0]);
+  }
+  return found;
+}
+
+const direction = (m, from, to) => Math.atan2(m.getAtomY(to) - m.getAtomY(from), m.getAtomX(to) - m.getAtomX(from));
+
+/** The direction with the most room around an atom. */
+function freeAngle(m, atom) {
+  const angles = neighbors(m, atom).map(other => direction(m, atom, other)).sort((a, b) => a - b);
+  if (!angles.length) return 0;
+  if (angles.length === 1) return angles[0] + 2 * Math.PI / 3;
+  let best = { gap: 0, angle: 0 };
+  angles.forEach((angle, i) => {
+    const gap = (i + 1 < angles.length ? angles[i + 1] : angles[0] + 2 * Math.PI) - angle;
+    if (gap > best.gap) best = { gap, angle: angle + gap / 2 };
+  });
+  return best.angle;
+}
+
+/** Groups are SMILES that begin with the atom that gets the bond. The atoms that are there do not move. */
+function attach(m, atom, group, angle) {
+  // The first C stands for the atom that is there, so that the group gets the right angles.
+  const added = Molecule.fromSmiles('C' + group), start = m.getAllAtoms();
+  const [x, y] = [added.getAtomX(0), added.getAtomY(0)];
+  const length = m.getAllBonds() ? m.getAverageBondLength() : 1;
+  const scale = length / Math.hypot(added.getAtomX(1) - x, added.getAtomY(1) - y);
+  const turn = angle - direction(added, 0, 1);
+  const [cos, sin] = [scale * Math.cos(turn), scale * Math.sin(turn)];
+  for (let i = 0; i < added.getAllAtoms(); i++) {
+    const [u, v] = [added.getAtomX(i) - x, added.getAtomY(i) - y];
+    added.setAtomX(i, m.getAtomX(atom) + u * cos - v * sin);
+    added.setAtomY(i, m.getAtomY(atom) + u * sin + v * cos);
+  }
+  m.addMolecule(added);
+  m.addBond(atom, start + 1);
+  m.deleteAtom(start);
 }
 
 const changes = {
   element: (m, atom, symbol) => m.setAtomicNo(atom, Molecule.getAtomicNoFromLabel(symbol)),
   charge: (m, atom, by) => m.setAtomCharge(atom, m.getAtomCharge(atom) + by),
-  // Groups are SMILES that begin with the atom that gets the bond.
-  attach: (m, atom, group) => {
-    const count = m.getAllAtoms();
-    addGroup(m, group);
-    m.addBond(atom, count);
-    redraw(m, count);
+  attach: (m, atom, { group, element, angle }) => {
+    attach(m, atom, group, angle);
+    if (element) changes.element(m, m.getAllAtoms() - 1, element);
   },
-  replace: (m, atom, group) => {
-    const count = m.getAllAtoms();
-    addGroup(m, group);
-    for (let i = 0; i < m.getAllBonds(); i++) {
-      for (const end of [0, 1]) if (m.getBondAtom(end, i) === atom) m.setBondAtom(end, i, count);
-    }
+  /** Takes the place of an atom at an end. Anywhere else the group is added. */
+  group: (m, atom, group) => {
+    const others = neighbors(m, atom);
+    if (others.length !== 1) return attach(m, atom, group, freeAngle(m, atom));
+    const angle = direction(m, others[0], atom);
     m.deleteAtom(atom);
-    redraw(m, count - 1);
+    attach(m, others[0] - (others[0] > atom ? 1 : 0), group, angle);
   },
-  connect: (m, atom, other) => m.addBond(atom, other),
+  connect: (m, atom, other) => {
+    const bond = m.getBond(atom, other);
+    if (bond < 0) m.addBond(atom, other);
+    else changes.nextOrder(m, bond);
+  },
   removeAtom: (m, atom) => m.deleteAtom(atom),
-  order: (m, bond, order) =>
-    m.setBondType(bond, bondTypes[order - 1]),
+  nextOrder: (m, bond) => m.setBondType(bond, bondTypes[m.getBondOrder(bond) % 3]),
   removeBond: (m, bond) => m.deleteBond(bond),
+  clean: m => redraw(m, m.getAllAtoms()),
 };
 
 function change(molfile, name, index, value) {

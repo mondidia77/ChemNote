@@ -66,6 +66,7 @@ private let structureInstructions = """
 
 - 먼저 모든 원자를 atoms에 번호(id)를 붙여 적습니다. 꼭짓점과 선의 끝은 탄소입니다. x와 y는 이미지에서의 위치이고 오른쪽과 아래로 갈수록 커집니다.
 - 그다음 그려진 선을 하나씩 따라가며 양 끝의 원자를 확인해 bonds에 적습니다. order는 1, 2, 3입니다. 선이 없는 결합은 만들지 않습니다. 벤젠 고리 안의 원은 단일결합과 이중결합을 번갈아 적습니다.
+- 두 고리가 한 변을 같이 쓰면 그 변의 양 끝은 서로 다른 두 원자입니다. 고리마다 그려진 꼭짓점 수를 세어 빠지거나 합쳐진 원자가 없는지 확인합니다.
 - CH₃, OH, NO₂, COOH처럼 줄여 쓴 것은 원자로 풀어서 적습니다. 수소는 선으로 이어 그린 것만 적습니다.
 - 전하는 그려진 것만 charge에 적고, 없으면 0입니다.
 - 결합이나 원자가 틀려 보여도 고치지 않습니다. 비슷한 유명한 물질로 바꾸지 않습니다.
@@ -98,14 +99,23 @@ private func objectSchema(_ properties: [String: Any]) -> [String: Any] {
     ["type": "object", "properties": properties, "required": properties.keys.sorted(), "additionalProperties": false]
 }
 
-func recognizeStructure(png: Data, using provider: Provider) async throws -> StructureReading {
+/// `problems` are those of a first reading, when the AI has to look again.
+func recognizeStructure(png: Data, using provider: Provider, problems: [String] = []) async throws -> StructureReading {
     let (whole, number) = (["type": "integer"], ["type": "number"])
     let atom = objectSchema(["id": whole, "element": ["type": "string"], "charge": whole, "x": number, "y": number])
     let bond = objectSchema(["from": whole, "to": whole, "order": whole, "wedge": whole])
     let properties: [String: Any] = [
         "atoms": ["type": "array", "items": atom], "bonds": ["type": "array", "items": bond], "uncertain": textList
     ]
-    let data = try await ask(provider, about: png, instructions: structureInstructions, properties: properties)
+    var instructions = structureInstructions
+    if !problems.isEmpty {
+        instructions += """
+
+        이 이미지를 한 번 읽었더니 결과가 이상했습니다: \(problems.joined(separator: " "))
+        꼭짓점을 빠뜨렸거나 두 꼭짓점을 하나로 합쳤을 수 있습니다. 처음부터 하나씩 다시 확인하세요. 정말 그렇게 그려져 있으면 그대로 옮깁니다.
+        """
+    }
+    let data = try await ask(provider, about: png, instructions: instructions, properties: properties)
     return try parseAnswer(data, from: provider)
 }
 

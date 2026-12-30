@@ -138,18 +138,25 @@ struct StructureDraft: Identifiable {
     let uncertain: [String]
 }
 
-/// Shows the handwriting beside what was read, where atoms and bonds can be corrected by touching them.
+/// What touching the structure does.
+private enum Brush: Hashable {
+    case line, erase
+    case charge(Int)
+    case element(String)
+    /// As SMILES that begin with the atom that gets the bond.
+    case group(String)
+}
+
+/// Shows the handwriting beside what was read, which is corrected by drawing on it.
 struct StructureView: View {
     let draft: StructureDraft
     let onInsert: (Structure) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var steps: [Structure]
-    /// The atom that the next touched one gets a bond to.
-    @State private var connecting: Int?
+    @State private var brush = Brush.line
+    @GestureState private var drag: DragGesture.Value?
 
-    private let fontSize: CGFloat = 32
     private let symbols = ["C", "N", "O", "S", "P", "F", "Cl", "Br", "I", "B", "Si", "H"]
-    /// As SMILES that begin with the atom that gets the bond.
     private let groups = [
         ("CH₃", "C"), ("C₂H₅", "CC"), ("OH", "O"), ("OCH₃", "OC"), ("NH₂", "N"), ("NO₂", "[N+](=O)[O-]"), ("CN", "C#N"),
         ("CHO", "C=O"), ("COOH", "C(=O)O"), ("CF₃", "C(F)(F)F"), ("C₆H₅", "c1ccccc1")
@@ -168,7 +175,13 @@ struct StructureView: View {
                 HStack(spacing: 0) {
                     column("내 필기") { handwriting }
                     Divider()
-                    column("읽은 구조") { ScrollView([.horizontal, .vertical]) { editor.padding(24) } }
+                    column("읽은 구조") {
+                        VStack(spacing: 0) {
+                            GeometryReader { editor(in: $0.size) }
+                            Divider()
+                            palette
+                        }
+                    }
                 }
                 Divider()
                 notes.padding()
@@ -178,11 +191,8 @@ struct StructureView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button("되돌리기", systemImage: "arrow.uturn.backward") {
-                        steps.removeLast()
-                        connecting = nil
-                    }
-                    .disabled(steps.count == 1)
+                    Button("되돌리기", systemImage: "arrow.uturn.backward") { steps.removeLast() }
+                        .disabled(steps.count == 1)
                     Button("노트에 넣기") {
                         onInsert(structure)
                         dismiss()
@@ -198,6 +208,8 @@ struct StructureView: View {
             content().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.white)
+        // Also the tools stay readable on white.
+        .environment(\.colorScheme, .light)
     }
 
     @ViewBuilder private var handwriting: some View {
@@ -208,9 +220,7 @@ struct StructureView: View {
 
     private var notes: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(connecting == nil
-                ? "필기와 같은지 비교하세요. 잘못 읽은 원자나 결합은 터치해서 고칩니다."
-                : "이을 원자를 터치하세요.")
+            Text(hint)
             ForEach(structure.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
             }
@@ -222,76 +232,178 @@ struct StructureView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var editor: some View {
+    private var hint: String {
+        switch brush {
+        case .line: "필기와 같은지 비교하세요. 원자에서 끌면 선이 그려지고, 선을 터치하면 단일·이중·삼중으로 바뀝니다."
+        case .erase: "지울 원자나 선을 터치하세요."
+        case .charge: "전하를 바꿀 원자를 터치하세요."
+        case .element: "원자를 터치하면 이 원소로 바뀌고, 원자에서 끌면 새로 붙습니다."
+        case .group: "끝에 있는 원자를 터치하면 이 묶음으로 바뀌고, 다른 원자를 터치하거나 원자에서 끌면 새로 붙습니다."
+        }
+    }
+
+    private var palette: some View {
+        VStack(spacing: 4) {
+            row {
+                tool("선", .line, icon: "pencil.line")
+                tool("지우개", .erase, icon: "eraser")
+                tool("전하 +1", .charge(1), icon: "plus.circle")
+                tool("전하 −1", .charge(-1), icon: "minus.circle")
+                Button("모양 정리") { change("clean", 0) }.padding(.horizontal, 8).frame(height: 44)
+            }
+            row { ForEach(symbols, id: \.self) { tool($0, .element($0)) } }
+            row { ForEach(groups, id: \.0) { tool($0.0, .group($0.1)) } }
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func row(@ViewBuilder content: () -> some View) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 4, content: content).padding(.horizontal, 12) }
+    }
+
+    private func tool(_ name: String, _ kind: Brush, icon: String? = nil) -> some View {
+        Button { brush = kind } label: {
+            Group {
+                if let icon { Image(systemName: icon) } else { Text(name) }
+            }
+            .frame(minWidth: 28)
+            .padding(.horizontal, 8)
+            .frame(height: 44)
+            .background(brush == kind ? Color.blue.opacity(0.2) : .clear, in: .rect(cornerRadius: 8))
+            .contentShape(.rect)
+        }
+        .foregroundStyle(.black)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(brush == kind ? .isSelected : [])
+    }
+
+    private func editor(in room: CGSize) -> some View {
+        let unit = structure.size(fontSize: 1)
+        // All of it stays in view, so that dragging never has to scroll.
+        let fontSize = max(min((room.width - 32) / unit.width, (room.height - 32) / unit.height, 36), 8)
         let size = structure.size(fontSize: fontSize)
-        let points = structure.points(fontSize: fontSize)
+        let corner = CGPoint(x: (room.width - size.width) / 2, y: (room.height - size.height) / 2)
+        let sheet = Sheet(
+            points: structure.points(fontSize: fontSize).map { CGPoint(x: $0.x + corner.x, y: $0.y + corner.y) }, fontSize: fontSize)
         let picture = UIGraphicsImageRenderer(size: size).image { _ in
             structure.draw(in: CGRect(origin: .zero, size: size), fontSize: fontSize, marksErrors: true)
         }
         return ZStack(alignment: .topLeading) {
-            Image(uiImage: picture).accessibilityHidden(true)
-            if connecting == nil {
-                ForEach(structure.bonds.indices, id: \.self) { index in
-                    bondMenu(index).position(middle(of: structure.bonds[index], points))
+            Image(uiImage: picture).offset(x: corner.x, y: corner.y).accessibilityHidden(true)
+            if let drag, let line = newBond(of: drag, on: sheet) {
+                Path { path in
+                    path.move(to: sheet.points[line.from])
+                    path.addLine(to: line.end)
                 }
+                .stroke(.blue, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                Circle().fill(.blue.opacity(0.3)).frame(width: fontSize * 1.2, height: fontSize * 1.2).position(line.end)
             }
             ForEach(structure.atoms.indices, id: \.self) { index in
-                atomButton(index).position(points[index])
+                part("원자 \(index + 1), \(structure.atoms[index].label)", at: sheet.points[index]) { touchAtom(index) }
+            }
+            ForEach(structure.bonds.indices, id: \.self) { index in
+                part("결합 \(index + 1), \(structure.bonds[index].order)중", at: middle(index, sheet)) { touchBond(index) }
             }
         }
-        .frame(width: size.width, height: size.height)
+        .frame(width: room.width, height: room.height, alignment: .topLeading)
+        .contentShape(.rect)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .updating($drag) { value, drag, _ in drag = value }
+                .onEnded { finish($0, on: sheet) })
     }
 
-    private func middle(of bond: Structure.Bond, _ points: [CGPoint]) -> CGPoint {
-        let (a, b) = (points[bond.from], points[bond.to])
+    /// Where the atoms are on the screen.
+    private struct Sheet {
+        let points: [CGPoint]
+        let fontSize: CGFloat
+        /// Fingers are wide, also when the structure is small.
+        var reach: CGFloat { max(fontSize, 24) }
+
+        func atom(near point: CGPoint) -> (index: Int, distance: CGFloat)? {
+            let nearest = points.indices
+                .map { (index: $0, distance: hypot(points[$0].x - point.x, points[$0].y - point.y)) }
+                .min { $0.distance < $1.distance }
+            guard let nearest, nearest.distance < reach else { return nil }
+            return nearest
+        }
+    }
+
+    private func middle(_ bond: Int, _ sheet: Sheet) -> CGPoint {
+        let (a, b) = (sheet.points[structure.bonds[bond].from], sheet.points[structure.bonds[bond].to])
         return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+    }
+
+    /// The touches go to the sheet, this is what VoiceOver finds.
+    private func part(_ name: String, at point: CGPoint, action: @escaping () -> Void) -> some View {
+        Color.clear.frame(width: 24, height: 24)
+            .accessibilityElement()
+            .accessibilityLabel(name)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
+            .position(point)
+            .allowsHitTesting(false)
+    }
+
+    /// The bond that a drag draws: to another atom, or to a new one.
+    private func newBond(of drag: DragGesture.Value, on sheet: Sheet) -> (from: Int, to: Int?, angle: CGFloat, end: CGPoint)? {
+        switch brush {
+        case .line, .element, .group: break
+        case .erase, .charge: return nil
+        }
+        guard hypot(drag.translation.width, drag.translation.height) > 12,
+              let from = sheet.atom(near: drag.startLocation)?.index else { return nil }
+        let start = sheet.points[from]
+        if let to = sheet.atom(near: drag.location)?.index {
+            guard to != from else { return nil }
+            return (from, to, 0, sheet.points[to])
+        }
+        let step = CGFloat.pi / 12
+        let angle = (atan2(drag.location.y - start.y, drag.location.x - start.x) / step).rounded() * step
+        let length = 2 * sheet.fontSize
+        return (from, nil, angle, CGPoint(x: start.x + length * cos(angle), y: start.y + length * sin(angle)))
+    }
+
+    private func finish(_ drag: DragGesture.Value, on sheet: Sheet) {
+        if let line = newBond(of: drag, on: sheet) {
+            if let to = line.to { return change("connect", line.from, to) }
+            var new: [String: Any] = ["group": "C", "angle": Double(line.angle)]
+            if case .element(let symbol) = brush { new["element"] = symbol }
+            if case .group(let group) = brush { new["group"] = group }
+            return change("attach", line.from, new)
+        }
+        guard hypot(drag.translation.width, drag.translation.height) <= 12 else { return }
+        let point = drag.startLocation
+        let atom = sheet.atom(near: point)
+        let bond = structure.bonds.indices
+            .map { (index: $0, distance: hypot(middle($0, sheet).x - point.x, middle($0, sheet).y - point.y)) }
+            .min { $0.distance < $1.distance }
+        if let bond, bond.distance < min(atom?.distance ?? .infinity, sheet.reach) {
+            touchBond(bond.index)
+        } else if let atom {
+            touchAtom(atom.index)
+        }
+    }
+
+    private func touchAtom(_ index: Int) {
+        switch brush {
+        case .line: break
+        case .erase: change("removeAtom", index)
+        case .charge(let by): change("charge", index, by)
+        case .element(let symbol): change("element", index, symbol)
+        case .group(let group): change("group", index, group)
+        }
+    }
+
+    private func touchBond(_ index: Int) {
+        switch brush {
+        case .charge: break
+        case .erase: change("removeBond", index)
+        case .line, .element, .group: change("nextOrder", index)
+        }
     }
 
     private func change(_ name: String, _ index: Int, _ value: Any = 0) {
         if let changed = Chemistry.change(structure, name, index, value) { steps.append(changed) }
-    }
-
-    private func target(_ size: CGFloat, isMarked: Bool = false) -> some View {
-        Circle().fill(isMarked ? Color.blue.opacity(0.3) : Color.clear).frame(width: size, height: size).contentShape(Circle())
-    }
-
-    @ViewBuilder private func atomButton(_ index: Int) -> some View {
-        let name = "원자 \(index + 1), \(structure.atoms[index].label)"
-        if let start = connecting {
-            Button {
-                if start != index { change("connect", start, index) }
-                connecting = nil
-            } label: { target(44, isMarked: start == index) }
-                .accessibilityLabel(name)
-        } else {
-            Menu {
-                Menu("원소 바꾸기") {
-                    ForEach(symbols, id: \.self) { symbol in Button(symbol) { change("element", index, symbol) } }
-                }
-                groupMenu("묶음으로 바꾸기", "replace", index)
-                groupMenu("묶음 붙이기", "attach", index)
-                Button("전하 +1") { change("charge", index, 1) }
-                Button("전하 −1") { change("charge", index, -1) }
-                Button("다른 원자와 잇기") { connecting = index }
-                Button("원자 삭제", role: .destructive) { change("removeAtom", index) }
-            } label: { target(36) }
-                .accessibilityLabel(name)
-        }
-    }
-
-    private func groupMenu(_ title: String, _ name: String, _ index: Int) -> some View {
-        Menu(title) {
-            ForEach(groups, id: \.0) { group in Button(group.0) { change(name, index, group.1) } }
-        }
-    }
-
-    private func bondMenu(_ index: Int) -> some View {
-        Menu {
-            Button("단일 결합") { change("order", index, 1) }
-            Button("이중 결합") { change("order", index, 2) }
-            Button("삼중 결합") { change("order", index, 3) }
-            Button("결합 삭제", role: .destructive) { change("removeBond", index) }
-        } label: { target(28) }
-            .accessibilityLabel("결합 \(index + 1), \(structure.bonds[index].order)중")
     }
 }
