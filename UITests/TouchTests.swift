@@ -488,6 +488,53 @@ final class TouchTests: XCTestCase {
         add(shot)
     }
 
+    func testSelectsTheTextOfAScanWithAFinger() throws {
+        continueAfterFailure = false
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = 1
+        let scan = UIGraphicsImageRenderer(size: CGSize(width: 700, height: 500), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 700, height: 500))
+            ("Benzene ring" as NSString).draw(at: CGPoint(x: 100, y: 100), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
+        }
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 500)).pdfData {
+            $0.beginPage()
+            scan.draw(at: .zero)
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_PDF"] = pdf.base64EncodedString()
+        // Only the Pencil draws, a finger scrolls.
+        app.launchArguments = ["-fingerDraws", "<false/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["설정"].firstMatch.tap()
+        let toggle = app.switches["손가락으로 필기"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.buttons["완료"].tap()
+        app.buttons["note"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        let scale = page.frame.width / 700
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x * scale, dy: y * scale))
+        }
+        app.buttons["PDF 텍스트 선택"].tap()
+        // Not waiting for the page to be read, the menu comes when it is.
+        point(105, 125).press(forDuration: 0.05, thenDragTo: point(230, 128))
+        let copy = app.descendants(matching: .any)["복사"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 60))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "r1 text of a scan"
+        shot.lifetime = .keepAlways
+        add(shot)
+        UIPasteboard.general.image = UIImage(systemName: "circle")
+        copy.tap()
+        sleep(1)
+        XCTAssertTrue(UIPasteboard.general.hasStrings)
+    }
+
     func testPDFZoomToolsRenameAndSettings() throws {
         continueAfterFailure = false
         let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 500)).pdfData { context in

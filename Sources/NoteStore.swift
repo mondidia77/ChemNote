@@ -322,7 +322,10 @@ final class NoteStore {
     func delete(_ note: Note) {
         do {
             try FileManager.default.removeItem(at: url(note))
-            if note.pdfSize != nil { try? FileManager.default.removeItem(at: note.pdfURL) }
+            if note.pdfSize != nil {
+                try? FileManager.default.removeItem(at: note.pdfURL)
+                try? FileManager.default.removeItem(at: PDFPages.wordsURL(for: note.pdfURL))
+            }
             try? FileManager.default.removeItem(at: note.linesURL)
             notes.removeAll { $0.id == note.id }
         } catch {

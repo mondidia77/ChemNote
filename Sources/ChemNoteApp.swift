@@ -122,7 +122,7 @@ struct NoteList: View {
         guard isSearching, (try? await Task.sleep(for: .seconds(0.4))) != nil else { return }
         let words = query
         for note in store.notes {
-            let result = await Task.detached { Result { try note.find(words) } }.value
+            let result = await inBackground { try note.find(words) }
             guard !Task.isCancelled else { return }
             switch result {
             case .success(let places): if !places.isEmpty { matches.insert(note.id) }

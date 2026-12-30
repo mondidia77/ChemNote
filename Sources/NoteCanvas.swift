@@ -86,6 +86,8 @@ struct NoteCanvas: UIViewRepresentable {
     /// The places found by a search, and which one is shown.
     let marks: [CGRect]
     let currentMark: Int
+    @Binding var isReadingPDF: Bool
+    let onFailure: (String) -> Void
     let tools: ToolSettings
     let fingerDraws: Bool
     let ref: CanvasRef
@@ -124,6 +126,7 @@ struct NoteCanvas: UIViewRepresentable {
         context.coordinator.showTexts()
         context.coordinator.showTapes()
         context.coordinator.showMarks()
+        context.coordinator.readVisiblePages()
     }
 
     func makeCoordinator() -> Coordinator {
@@ -171,6 +174,9 @@ struct NoteCanvas: UIViewRepresentable {
         private var pdfPages: PDFPages?
         /// The text selected in the PDF.
         private var quote: (text: String, area: CGRect)?
+        private var reading: Task<Void, Never>?
+        /// A finished drag over a page that is still being read.
+        private var pendingQuote: (start: CGPoint, end: CGPoint)?
         /// A picture of what is picked while it is dragged. The original stays until the finger lifts.
         private var ghost: UIImageView?
         private var pastePoint = CGPoint.zero
@@ -279,6 +285,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         func toolChanged() {
             pick([])
+            pendingQuote = nil
             guard editing != nil else { return }
             DispatchQueue.main.async { self.closeKeyboard() }
         }
@@ -309,6 +316,10 @@ struct NoteCanvas: UIViewRepresentable {
                 return !(touch.type == .pencil ? writingArea(around: frame) : frame).contains(point)
             }
             let isPicked = picked?.area.contains(point) == true || isOnPickedHandle(point)
+            // Where a finger scrolls, it only selects when it lands on text of the PDF.
+            if gesture == lasso, parent.tools.kind == .select, touch.type != .pencil, !parent.fingerDraws {
+                return pdfPages?.hasText(at: point) == true
+            }
             // A tape can also begin on a text, to cover it.
             if gesture == lasso { return isPicked || isTaping || text(at: point) == nil }
             // A second finger must not replace the text that is being dragged.
@@ -451,12 +462,13 @@ struct NoteCanvas: UIViewRepresentable {
             for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
             lasso.isEnabled = editing == nil && isPicking
             let drawing: [UITouch.TouchType] = parent.fingerDraws ? [.direct, .indirectPointer, .pencil] : [.pencil]
-            lasso.allowedTouchTypes = drawing.map { NSNumber(value: $0.rawValue) }
+            let selecting: [UITouch.TouchType] = parent.tools.kind == .select ? [.direct, .indirectPointer, .pencil] : drawing
+            lasso.allowedTouchTypes = selecting.map { NSNumber(value: $0.rawValue) }
             closingTap.isEnabled = editing != nil
             // With the text tool the Pencil writes text, so only a finger moves texts.
             let types: [UITouch.TouchType] = isTyping ? [.direct, .indirectPointer] : [.direct, .indirectPointer, .pencil]
             pan.allowedTouchTypes = types.map { NSNumber(value: $0.rawValue) }
-            hold.allowedTouchTypes = lasso.allowedTouchTypes
+            hold.allowedTouchTypes = drawing.map { NSNumber(value: $0.rawValue) }
             hold.isEnabled = editing == nil && parent.tools.tool is PKInkingTool
             (layer.superview as? PKCanvasView)?.drawingGestureRecognizer.isEnabled =
                 editing == nil && !isTyping && !isPicking
@@ -588,8 +600,23 @@ struct NoteCanvas: UIViewRepresentable {
             if lasso.state == .began {
                 menu.dismissMenu()
                 lassoPoints = [CGPoint(x: point.x - distance.x, y: point.y - distance.y)]
+                pendingQuote = nil
+                readVisiblePages()
             }
             guard let start = lassoPoints.first else { return }
+            showQuote(from: start, to: point)
+            guard lasso.state != .began, lasso.state != .changed else { return }
+            lassoPoints = []
+            if lasso.state != .ended {
+                pick([])
+            } else if let quote {
+                showMenu(at: CGPoint(x: quote.area.midX, y: quote.area.minY))
+            } else if reading != nil {
+                pendingQuote = (start, point)
+            }
+        }
+
+        private func showQuote(from start: CGPoint, to point: CGPoint) {
             pick([])
             if let found = pdfPages?.text(from: start, to: point) {
                 quote = (found.text, found.lines.reduce(.null) { $0.union($1) })
@@ -599,10 +626,38 @@ struct NoteCanvas: UIViewRepresentable {
                 lassoLine.fillColor = UIColor.systemBlue.withAlphaComponent(0.25).cgColor
                 lassoLine.path = path
             }
-            guard lasso.state != .began, lasso.state != .changed else { return }
-            lassoPoints = []
-            if lasso.state != .ended { pick([]) }
-            if let quote { showMenu(at: CGPoint(x: quote.area.midX, y: quote.area.minY)) }
+        }
+
+        /// Reads the visible pages of a scan one after another, so that their text can be selected.
+        func readVisiblePages() {
+            guard parent.tools.kind == .select, reading == nil, let pdfPages, let pdf = parent.pdf,
+                  let canvas = layer.superview,
+                  let position = pdfPages.unread(in: layer.convert(canvas.bounds, from: canvas)) else { return }
+            let order = parent.pdfOrder
+            reading = Task {
+                parent.isReadingPDF = true
+                let result = await inBackground { try PDFPages(url: pdf, order: order)?.readWords(at: position) ?? [] }
+                parent.isReadingPDF = false
+                reading = nil
+                // Also after a failure, or it would be tried again without end.
+                pdfPages.words[position] = (try? result.get()) ?? []
+                if case .failure(let error) = result { parent.onFailure(error.localizedDescription) }
+                if let pendingQuote {
+                    showQuote(from: pendingQuote.start, to: pendingQuote.end)
+                    if let quote {
+                        self.pendingQuote = nil
+                        showMenu(at: CGPoint(x: quote.area.midX, y: quote.area.minY))
+                    }
+                }
+                readVisiblePages()
+                if reading == nil { self.pendingQuote = nil }
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { readVisiblePages() }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { readVisiblePages() }
         }
 
         @objc private func lassoMoved() {

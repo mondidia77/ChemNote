@@ -168,7 +168,7 @@ struct ToolBar: View {
                     Button("모두 보기") { hideTapes(false) }.disabled(tapes?.contains(where: \.isHiding) != true)
                     hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 누르면 떼어집니다.")
                 case .select:
-                    hint("PDF 글자 위를 끌면 복사할 수 있습니다. 스캔한 PDF에는 글자가 없습니다.")
+                    hint("PDF 글자 위를 끌면 복사할 수 있습니다. 스캔한 PDF는 글자를 읽는 데 몇 초 걸립니다.")
                 }
             }
             .padding(.horizontal, 12)

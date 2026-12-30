@@ -443,9 +443,47 @@ final class ChemNoteTests: XCTestCase {
                 (word as NSString).draw(at: CGPoint(x: 100, y: 100), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
             }
         }
-        let found = try XCTUnwrap(PDFPages(url: file, order: [1, 0])).find("BENZENE")
+        let found = try XCTUnwrap(try PDFPages(url: file, order: [1, 0])?.find("BENZENE"))
         XCTAssertEqual(found.count, 1)
         XCTAssertGreaterThan(try XCTUnwrap(found.first).minY, 2016)
+    }
+
+    func testReadsAScannedPDF() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        let scan = UIGraphicsImageRenderer(size: CGSize(width: 700, height: 1000), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 700, height: 1000))
+            for (index, line) in ["Benzene boils here", "물은 백 도에서 끓는다"].enumerated() {
+                (line as NSString).draw(
+                    at: CGPoint(x: 100, y: 100 + index * 100), withAttributes: [.font: UIFont.systemFont(ofSize: 30)])
+            }
+        }
+        let file = URL.temporaryDirectory.appending(path: "Scan \(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: PDFPages.wordsURL(for: file)) }
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: file) {
+            $0.beginPage()
+            scan.draw(at: .zero)
+        }
+        let pages = try XCTUnwrap(PDFPages(url: file))
+        // The note is twice as wide as the PDF.
+        let (start, end) = (CGPoint(x: 190, y: 235), CGPoint(x: 330, y: 240))
+        XCTAssertNil(pages.text(from: start, to: end))
+        XCTAssertTrue(pages.hasText(at: start))
+        XCTAssertEqual(pages.unread(in: CGRect(x: 0, y: 0, width: 100, height: 100)), 0)
+        pages.words[0] = try pages.readWords(at: 0)
+        print("READ", pages.words[0]?.map(\.text) ?? [])
+        XCTAssertNil(pages.unread(in: CGRect(x: 0, y: 0, width: 100, height: 100)))
+        XCTAssertTrue(pages.hasText(at: CGPoint(x: 230, y: 235)))
+        XCTAssertFalse(pages.hasText(at: CGPoint(x: 700, y: 1500)))
+        XCTAssertEqual(pages.text(from: start, to: end)?.text, "Benzene")
+        // In both directions, and over more than one line.
+        XCTAssertEqual(pages.text(from: end, to: start)?.text, "Benzene")
+        let both = try XCTUnwrap(pages.text(from: start, to: CGPoint(x: 1300, y: 440)))
+        XCTAssertEqual(both.lines.count, 2)
+        XCTAssertTrue(both.text.searchKey.contains("끓는다"), both.text)
+        XCTAssertEqual(try pages.find("benzene BOILS").count, 1)
+        XCTAssertEqual(try pages.find("toluene").count, 0)
     }
 
     func testReadsSentencesOnTheDevice() throws {

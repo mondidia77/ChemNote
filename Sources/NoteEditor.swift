@@ -22,6 +22,7 @@ struct NoteEditor: View {
     @State private var words: String
     @State private var found: [CGRect] = []
     @State private var currentFound = 0
+    @State private var isReadingPDF = false
 
     /// Opens with these words marked on the page, unless they are empty.
     init(note: Binding<Note>, find words: String = "") {
@@ -35,7 +36,7 @@ struct NoteEditor: View {
             drawing: $note.drawing, formulas: $note.formulas, tapes: $note.tapes, selected: $selected,
             pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
-            marks: found, currentMark: currentFound,
+            marks: found, currentMark: currentFound, isReadingPDF: $isReadingPDF, onFailure: { error = $0 },
             tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, isFormula: $1) }, capture: note.capture
         )
         .background(Color(.systemGray5))
@@ -64,8 +65,8 @@ struct NoteEditor: View {
                 if let formula = note.formulas.first(where: { $0.id == selected && $0.ink != nil }) {
                     styleMenu(for: formula)
                 }
-                if busy {
-                    ProgressView().accessibilityLabel("변환 중")
+                if busy || isReadingPDF {
+                    ProgressView().accessibilityLabel(busy ? "변환 중" : "PDF 글자 읽는 중")
                 }
                 Button("찾기", systemImage: "magnifyingglass") { finding = true }
                 Menu("페이지", systemImage: "doc.badge.gearshape") {

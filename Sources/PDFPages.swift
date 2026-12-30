@@ -1,10 +1,30 @@
 import PDFKit
+import Vision
 
 extension String {
     /// The same for H₂O and h2o, whatever the case, the spaces and the kind of digits.
     var searchKey: String {
         precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
     }
+}
+
+/// Reads printed or written text on the device, nothing is sent anywhere. Slow, so not for the main thread.
+func recognizeLines(in image: CGImage, asSentences: Bool = false) throws -> [VNRecognizedTextObservation] {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLanguages = ["ko-KR", "en-US"]
+    // Prefers real words, which would spoil formulas.
+    request.usesLanguageCorrection = asSentences
+    // The default leaves out small writing on a full page.
+    request.minimumTextHeight = 0.005
+    try VNImageRequestHandler(cgImage: image).perform([request])
+    return request.results ?? []
+}
+
+/// A word read from the picture of a page. Its frame is a part of the page, from 0 to 1.
+struct PDFWord: Codable {
+    var text: String
+    var line: Int
+    var frame: CGRect
 }
 
 /// The pages of an imported PDF, stacked from top to bottom and scaled to the width of a note.
@@ -14,6 +34,9 @@ final class PDFPages {
     private let order: [Int]?
     /// Only for its text. Used from the main thread, while the pages are drawn on others.
     private lazy var document = PDFDocument(url: url)
+    /// The words read from the pictures of pages, by position. Used from the main thread only.
+    var words: [Int: [PDFWord]] = [:]
+    private var kinds: [Int: TextKind] = [:]
     private let pages: [(page: CGPDFPage, size: CGSize, frame: CGRect)]
 
     var frames: [CGRect] { pages.map { $0.frame } }
@@ -40,17 +63,125 @@ final class PDFPages {
         size = CGSize(width: notePageSize.width, height: top - Paper.gap)
     }
 
-    /// The text between two points and the area of each of its lines, or nil where the PDF has no text.
+    private enum TextKind {
+        /// The text in the file is all there is.
+        case complete
+        /// Little or none, as in a scan. The page can show more than that.
+        case sparse
+        /// Letters without a meaning, because the file does not tell what its fonts show.
+        case garbled
+    }
+
+    private func pdfPage(at position: Int) -> PDFPage? { document?.page(at: order?[position] ?? position) }
+
+    private func kind(at position: Int) -> TextKind {
+        if let kind = kinds[position] { return kind }
+        let letters = (pdfPage(at: position)?.string ?? "").unicodeScalars.filter { !$0.properties.isWhitespace }
+        let unknown = letters.filter {
+            $0 == "\u{FFFD}" || [.privateUse, .unassigned, .control].contains($0.properties.generalCategory)
+        }
+        let kind: TextKind = unknown.count * 5 > letters.count ? .garbled : letters.count < 50 ? .sparse : .complete
+        kinds[position] = kind
+        return kind
+    }
+
+    /// The first page in the area whose picture must be read before all of its text can be selected.
+    func unread(in area: CGRect) -> Int? {
+        pages.indices.first { pages[$0].frame.intersects(area) && words[$0] == nil && kind(at: $0) != .complete }
+    }
+
+    /// Whether there is text at the point, or could be because the page was not read yet.
+    func hasText(at point: CGPoint) -> Bool {
+        guard let position = pages.firstIndex(where: { $0.frame.contains(point) }) else { return false }
+        if unread(in: CGRect(origin: point, size: CGSize(width: 1, height: 1))) != nil { return true }
+        let toNote = transform(at: position)
+        if kind(at: position) != .garbled, let page = pdfPage(at: position),
+           let word = page.selectionForWord(at: point.applying(toNote.inverted())),
+           word.bounds(for: page).applying(toNote).insetBy(dx: -10, dy: -10).contains(point) { return true }
+        return words[position]?.contains { inNote($0.frame, at: position).insetBy(dx: -10, dy: -10).contains(point) } == true
+    }
+
+    private func inNote(_ part: CGRect, at position: Int) -> CGRect {
+        let frame = pages[position].frame
+        return CGRect(
+            x: frame.minX + part.minX * frame.width, y: frame.minY + part.minY * frame.height,
+            width: part.width * frame.width, height: part.height * frame.height)
+    }
+
+    static func wordsURL(for pdf: URL) -> URL {
+        .cachesDirectory.appending(path: pdf.deletingPathExtension().lastPathComponent + ".words")
+    }
+
+    /// Reads the picture of a page, or takes the words from the last time. Slow, so not for the main thread.
+    func readWords(at position: Int) throws -> [PDFWord] {
+        let file = Self.wordsURL(for: url)
+        func stored() -> [Int: [PDFWord]] {
+            (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([Int: [PDFWord]].self, from: $0) } ?? [:]
+        }
+        let number = order?[position] ?? position
+        if let words = stored()[number] { return words }
+
+        let frame = pages[position].frame
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(2, 4000 / max(frame.width, frame.height))
+        format.opaque = true
+        let picture = UIGraphicsImageRenderer(size: frame.size, format: format).image { context in
+            context.cgContext.translateBy(x: 0, y: -frame.minY)
+            draw(frame, in: context.cgContext)
+        }
+        guard let image = picture.cgImage else { return [] }
+        let words = try recognizeLines(in: image).enumerated().flatMap { line, found -> [PDFWord] in
+            guard let guess = found.topCandidates(1).first else { return [] }
+            return guess.string.split(separator: " ").map { word in
+                // Vision counts from the bottom.
+                let box = (try? guess.boundingBox(for: word.startIndex..<word.endIndex))?.boundingBox ?? found.boundingBox
+                return PDFWord(
+                    text: String(word), line: line,
+                    frame: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height))
+            }
+        }
+        // Again from the file, another page may have been added meanwhile. Only saves time.
+        try? JSONEncoder().encode(stored().merging([number: words]) { $1 }).write(to: file, options: .atomic)
+        return words
+    }
+
+    /// The words from one point to another as they are read, line by line.
+    // shortcut: takes columns side by side as one line, group the lines into blocks if that gets in the way
+    private func readText(at position: Int, from start: CGPoint, to end: CGPoint) -> (text: String, lines: [CGRect])? {
+        let lines = Dictionary(grouping: words[position] ?? [], by: \.line).sorted { $0.key < $1.key }.map { _, words in
+            words.map { (text: $0.text, frame: inNote($0.frame, at: position)) }
+        }
+        let frames = lines.map { $0.reduce(CGRect.null) { $0.union($1.frame) } }
+        let isOneLine = frames.contains { ($0.minY...$0.maxY).contains(start.y) && ($0.minY...$0.maxY).contains(end.y) }
+        let isBackwards = isOneLine ? end.x < start.x : end.y < start.y
+        let (first, last) = isBackwards ? (end, start) : (start, end)
+        var (texts, areas): ([String], [CGRect]) = ([], [])
+        for (line, frame) in zip(lines, frames) where frame.maxY > first.y && frame.minY < last.y {
+            let picked = line.filter {
+                (isOneLine || frame.minY <= first.y ? $0.frame.maxX > first.x : true)
+                    && (isOneLine || frame.maxY >= last.y ? $0.frame.minX < last.x : true)
+            }
+            guard !picked.isEmpty else { continue }
+            texts.append(picked.map(\.text).joined(separator: " "))
+            areas.append(picked.reduce(CGRect.null) { $0.union($1.frame) })
+        }
+        return texts.isEmpty ? nil : (texts.joined(separator: "\n"), areas)
+    }
+
+    /// The text between two points and the area of each of its lines, or nil where there is none or it was not read yet.
     // shortcut: ends at the edge of the page it starts on, join the pages when longer quotes are needed
     func text(from start: CGPoint, to end: CGPoint) -> (text: String, lines: [CGRect])? {
         guard let position = pages.firstIndex(where: { $0.frame.contains(start) }),
-              let page = document?.page(at: order?[position] ?? position) else { return nil }
+              let page = pdfPage(at: position) else { return nil }
         let frame = pages[position].frame
         let toNote = transform(at: position)
         let toPDF = toNote.inverted()
         let end = CGPoint(x: min(max(end.x, frame.minX), frame.maxX), y: min(max(end.y, frame.minY), frame.maxY))
-        guard let selection = page.selection(from: start.applying(toPDF), to: end.applying(toPDF)),
-              let text = selection.string, !text.allSatisfy(\.isWhitespace) else { return nil }
+        guard kind(at: position) != .garbled,
+              let selection = page.selection(from: start.applying(toPDF), to: end.applying(toPDF)),
+              let text = selection.string, !text.allSatisfy(\.isWhitespace) else {
+            return readText(at: position, from: start, to: end)
+        }
         return (text, selection.selectionsByLine().map { $0.bounds(for: page).applying(toNote) })
     }
 
@@ -63,12 +194,18 @@ final class PDFPages {
                 a: frame.width / size.width, b: 0, c: 0, d: -frame.height / size.height, tx: frame.minX, ty: frame.maxY))
     }
 
-    /// The lines that contain the words.
-    func find(_ words: String) -> [CGRect] {
+    /// The lines that contain the words. Slow for scans that were not read yet.
+    func find(_ words: String) throws -> [CGRect] {
         let key = words.searchKey
-        return pages.indices.flatMap { position -> [CGRect] in
-            guard let page = document?.page(at: order?[position] ?? position), page.string?.searchKey.contains(key) == true,
-                  let all = page.selection(for: NSRange(location: 0, length: page.numberOfCharacters)) else { return [] }
+        return try pages.indices.flatMap { position -> [CGRect] in
+            try Task.checkCancellation()
+            guard let page = pdfPage(at: position), page.string?.searchKey.contains(key) == true,
+                  let all = page.selection(for: NSRange(location: 0, length: page.numberOfCharacters)) else {
+                guard kind(at: position) != .complete else { return [] }
+                return try Dictionary(grouping: readWords(at: position), by: \.line).values
+                    .filter { $0.map(\.text).joined().searchKey.contains(key) }
+                    .map { inNote($0.reduce(CGRect.null) { $0.union($1.frame) }, at: position) }
+            }
             let toNote = transform(at: position)
             return all.selectionsByLine()
                 .filter { $0.string?.searchKey.contains(key) == true }

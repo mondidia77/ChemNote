@@ -1,6 +1,5 @@
 import PencilKit
 import SwiftUI
-import Vision
 
 /// One line of handwriting. The reader is often unsure, so every guess counts.
 struct WrittenLine: Codable {
@@ -20,7 +19,7 @@ extension Note {
         let key = words.searchKey
         guard !key.isEmpty else { return [] }
         var found = formulas.filter { $0.text.searchKey.contains(key) }.compactMap { $0.layout?.frame ?? $0.area }
-        if pdfSize != nil { found += PDFPages(url: pdfURL, order: pdfOrder)?.find(words) ?? [] }
+        if pdfSize != nil { found += try PDFPages(url: pdfURL, order: pdfOrder)?.find(words) ?? [] }
         found += try handwriting().filter { $0.guesses.contains { $0.searchKey.contains(key) } }.map(\.frame)
         return found.sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
     }
@@ -46,8 +45,6 @@ extension Note {
     }
 }
 
-/// Reads handwriting on the device, nothing is sent anywhere. Slow, so not for the main thread.
-/// `asSentences` prefers real words, which would spoil formulas.
 private func readLines(_ strokes: [PKStroke], on page: CGRect = .infinite, asSentences: Bool = false) throws -> [WrittenLine] {
     let ink = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
     let area = ink.insetBy(dx: -30, dy: -30).intersection(page)
@@ -62,13 +59,7 @@ private func readLines(_ strokes: [PKStroke], on page: CGRect = .infinite, asSen
         picture.draw(in: whole)
     }
     guard let image = white.cgImage else { return [] }
-    let request = VNRecognizeTextRequest()
-    request.recognitionLanguages = ["ko-KR", "en-US"]
-    request.usesLanguageCorrection = asSentences
-    // The default leaves out small writing on a full page.
-    request.minimumTextHeight = 0.005
-    try VNImageRequestHandler(cgImage: image).perform([request])
-    return (request.results ?? []).map { line in
+    return try recognizeLines(in: image, asSentences: asSentences).map { line in
         let box = line.boundingBox
         return WrittenLine(guesses: line.topCandidates(5).map(\.string), frame: CGRect(
             x: area.minX + box.minX * area.width, y: area.minY + (1 - box.maxY) * area.height,
@@ -95,6 +86,12 @@ func joinedRows(_ lines: [WrittenLine]) -> [String] {
     return rows.map { row in
         row.sorted { $0.frame.minX < $1.frame.minX }.compactMap(\.guesses.first).joined(separator: " ")
     }
+}
+
+/// Runs slow work beside the main thread, and lets it stop when the caller is cancelled.
+func inBackground<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async -> Result<T, Error> {
+    let task = Task.detached { Result { try work() } }
+    return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
 }
 
 /// Finds words in the open note. The places are marked on the page.
@@ -143,7 +140,7 @@ struct FindBar: View {
         // Waits until the typing stops.
         guard isReading, (try? await Task.sleep(for: .seconds(0.4))) != nil else { return }
         let (note, wanted) = (self.note, self.words)
-        let result = await Task.detached { Result { try note.find(wanted) } }.value
+        let result = await inBackground { try note.find(wanted) }
         guard !Task.isCancelled else { return }
         isReading = false
         switch result {
