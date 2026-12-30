@@ -6,6 +6,63 @@ import XCTest
 
 @MainActor
 final class ChemNoteTests: XCTestCase {
+    func testProbeMoves() throws {
+        let scene = try XCTUnwrap(waitFor { UIApplication.shared.connectedScenes.first as? UIWindowScene })
+        let tool = PKInkingTool(.monoline, color: .black, width: 6)
+        func bake(_ stroke: PKStroke) -> PKStroke {
+            PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: Array(stroke.path), creationDate: stroke.path.creationDate),
+                transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed)
+        }
+        func newDate(_ stroke: PKStroke) -> PKStroke {
+            PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: Array(stroke.path), creationDate: stroke.path.creationDate.addingTimeInterval(0.001)),
+                transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed)
+        }
+        func newSeed(_ stroke: PKStroke) -> PKStroke {
+            PKStroke(ink: stroke.ink, path: stroke.path, transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed &+ 1)
+        }
+        for way in ["same", "blank first", "blank then next turn", "rebuilt", "new date", "new seed", "moved points"] {
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIViewController()
+            let canvas = PKCanvasView(frame: CGRect(x: 0, y: 0, width: 600, height: 600))
+            canvas.overrideUserInterfaceStyle = .light
+            canvas.backgroundColor = .white
+            window.rootViewController?.view.addSubview(canvas)
+            window.makeKeyAndVisible()
+            func dark(_ y: CGFloat) -> Int {
+                let area = CGRect(x: 150, y: y - 20, width: 100, height: 40)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let image = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
+                    context.cgContext.translateBy(x: -area.minX, y: -area.minY)
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+                }
+                var bytes = [UInt8](repeating: 0, count: 100 * 40 * 4)
+                CGContext(data: &bytes, width: 100, height: 40, bitsPerComponent: 8, bytesPerRow: 400, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: 100, height: 40))
+                return stride(from: 0, to: bytes.count, by: 4).filter { bytes[$0 + 3] > 200 && bytes[$0] < 100 }.count
+            }
+            func rest() { RunLoop.main.run(until: Date().addingTimeInterval(1.5)) }
+            let first = PKDrawing(strokes: [CleanShape(points: [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100)], hasCorners: true).stroke(with: tool)])
+            canvas.drawing = first
+            rest()
+            let before = (dark(100), dark(300))
+            let change = CGAffineTransform(translationX: 0, y: 200)
+            let moved = first.transformed(using: change)
+            switch way {
+            case "blank first": canvas.drawing = PKDrawing(); canvas.drawing = moved
+            case "blank then next turn": canvas.drawing = PKDrawing(); RunLoop.main.run(until: Date().addingTimeInterval(0.02)); canvas.drawing = moved
+            case "rebuilt": canvas.drawing = PKDrawing(strokes: moved.strokes.map(bake))
+            case "new date": canvas.drawing = PKDrawing(strokes: moved.strokes.map(newDate))
+            case "new seed": canvas.drawing = PKDrawing(strokes: moved.strokes.map(newSeed))
+            case "moved points": canvas.drawing = PKDrawing(strokes: first.strokes.map { $0.resized(by: change) })
+            default: canvas.drawing = moved
+            }
+            rest()
+            print("PROBE", way, "| before old/new place", before, "| after", dark(100), dark(300))
+            window.isHidden = true
+        }
+    }
+
     func testReadsTheAnswerOfEveryProvider() throws {
         let claude = #"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}"#
         let gemini = #"{"status":"completed","steps":[{"type":"thought","signature":"x"},{"type":"model_output","content":[{"type":"text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}]}"#
