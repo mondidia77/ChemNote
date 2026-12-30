@@ -99,6 +99,31 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "lower")
     }
 
+    func testTrace() throws {
+        let note = Note(formulas: [
+            Formula(text: "H₂O", area: CGRect(x: 400, y: 200, width: 200, height: 60), ink: PKDrawing())
+        ])
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.staticTexts["새 노트"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        let input = app.textViews.firstMatch
+        point(430, 230).doubleTap()
+        XCTAssertTrue(input.waitForExistence(timeout: 4), "without menu")
+        point(700, 400).tap()
+        sleep(1)
+        point(430, 230).tap()
+        sleep(2)
+        point(430, 230).doubleTap()
+        XCTAssertTrue(input.waitForExistence(timeout: 4), "with menu")
+    }
+
     func testPicksAFont() throws {
         let note = Note(formulas: [
             Formula(text: "H₂O", area: CGRect(x: 400, y: 200, width: 200, height: 60), ink: PKDrawing())

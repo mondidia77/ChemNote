@@ -190,6 +190,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         /// Also closes the keyboard or deselects when a touch lands beside the texts.
         private func takesTouch(at point: CGPoint, isTouch: Bool) -> Bool {
+            if isTouch { NSLog("TRACE hit \(point) menuIsOpen \(menuIsOpen)") }
             if let editing {
                 if isTouch, !editing.view.frame.contains(point) {
                     DispatchQueue.main.async { editing.view.resignFirstResponder() }
@@ -224,6 +225,7 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         @objc private func tapped() {
+            NSLog("TRACE single menuIsOpen \(menuIsOpen)")
             guard let formula = text(at: tap.location(in: layer))?.formula, let frame = formula.layout?.frame else { return }
             parent.selected = formula.id
             menu.presentEditMenu(with: UIEditMenuConfiguration(
@@ -267,13 +269,15 @@ struct NoteCanvas: UIViewRepresentable {
             animator: any UIEditMenuInteractionAnimating
         ) {
             // Still open for the touch that is closing it.
+            NSLog("TRACE willDismiss")
             DispatchQueue.main.async { self.menuIsOpen = false }
         }
 
         @objc private func doubleTapped() {
+            NSLog("TRACE double menuIsOpen \(menuIsOpen)")
             guard let id = text(at: doubleTap.location(in: layer))?.formula.id else { return }
             menu.dismissMenu()
-            edit(id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.edit(id) }
         }
 
         private func edit(_ id: UUID) {
@@ -300,7 +304,7 @@ struct NoteCanvas: UIViewRepresentable {
             setGestures(enabled: false)
             parent.selected = nil
             showTexts()
-            view.becomeFirstResponder()
+            NSLog("TRACE edit became \(view.becomeFirstResponder())")
         }
 
         private func setGestures(enabled: Bool) {
@@ -322,6 +326,7 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ view: UITextView) {
+            NSLog("TRACE ended \(Thread.callStackSymbols.dropFirst().prefix(14).map { String($0.dropFirst(4).prefix(110)) }.joined(separator: " | "))")
             view.removeFromSuperview()
             editing = nil
             setGestures(enabled: true)
