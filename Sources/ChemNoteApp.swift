@@ -43,7 +43,11 @@ struct NoteList: View {
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("PDF 불러오기", systemImage: "doc.badge.plus") { importing = true }
-                    Button("새 노트", systemImage: "square.and.pencil") { selection = store.add() }
+                    Menu("새 노트", systemImage: "square.and.pencil") {
+                        ForEach(Paper.allCases, id: \.self) { paper in
+                            Button(paper.name) { selection = store.add(paper) }
+                        }
+                    }
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in

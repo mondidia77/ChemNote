@@ -69,7 +69,7 @@ struct Formula: Codable, Identifiable {
     }
 }
 
-// shortcut: one fixed-size page per note, add real pages when notes outgrow it
+/// The single long page of notes made before there were pages.
 let notePageSize = CGSize(width: 1400, height: 4000)
 
 struct Note: Codable, Identifiable {
@@ -81,7 +81,25 @@ struct Note: Codable, Identifiable {
     /// Size of the imported PDF behind the page, or nil for a blank note.
     var pdfSize: CGSize?
 
-    var size: CGSize { pdfSize ?? notePageSize }
+    /// Nil for a PDF and for notes made before there were pages.
+    var pageCount: Int?
+    var paper: Paper?
+
+    var size: CGSize {
+        if let pdfSize { return pdfSize }
+        guard let pageCount else { return notePageSize }
+        return CGSize(
+            width: notePageSize.width, height: CGFloat(pageCount) * (Paper.pageHeight + Paper.gap) - Paper.gap)
+    }
+
+    /// Only an empty page can be removed, so nothing written is lost.
+    var canRemoveLastPage: Bool {
+        guard let pageCount, pageCount > 1 else { return false }
+        let top = size.height - Paper.pageHeight
+        return !drawing.strokes.contains { $0.renderBounds.maxY > top }
+            && !formulas.contains { max($0.layout?.frame.maxY ?? 0, $0.area?.maxY ?? 0) > top }
+    }
+
     /// Kept outside the JSON file, which is rewritten after every stroke.
     var pdfURL: URL { .documentsDirectory.appending(path: "\(id.uuidString).pdf") }
 
@@ -141,8 +159,8 @@ final class NoteStore {
         notes.sort { $0.created > $1.created }
     }
 
-    func add() -> UUID {
-        let note = Note()
+    func add(_ paper: Paper = .plain) -> UUID {
+        let note = Note(pageCount: 1, paper: paper)
         notes.insert(note, at: 0)
         save(note)
         return note.id

@@ -77,6 +77,8 @@ struct NoteCanvas: UIViewRepresentable {
     @Binding var formulas: [Formula]
     @Binding var selected: UUID?
     let pageSize: CGSize
+    let pageCount: Int?
+    let paper: Paper
     let pdf: URL?
     let tools: ToolSettings
     let fingerDraws: Bool
@@ -85,27 +87,23 @@ struct NoteCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PageCanvas {
         let canvas = PageCanvas()
-        canvas.pageSize = pageSize
         canvas.drawing = drawing
         canvas.delegate = context.coordinator
-        canvas.backgroundColor = .white
+        // The ink is drawn above the paper or PDF, so the canvas itself must be transparent.
+        canvas.isOpaque = false
+        canvas.backgroundColor = .clear
+        canvas.opensFitted = pdf != nil || pageCount != nil
         canvas.overrideUserInterfaceStyle = .light
-        canvas.contentSize = pageSize
         canvas.accessibilityIdentifier = "page"
         ref.view = canvas
-        if let pdf, let pages = PDFPages(url: pdf) {
-            canvas.opensFitted = true
-            // The ink is drawn above the PDF, so the canvas itself must be transparent.
-            canvas.isOpaque = false
-            canvas.backgroundColor = .clear
-            context.coordinator.addBackground(PDFBackground(pages: pages), to: canvas)
-        }
+        context.coordinator.showPages(on: canvas)
         context.coordinator.addTextLayer(to: canvas)
         return canvas
     }
 
     func updateUIView(_ canvas: PageCanvas, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.showPages(on: canvas)
         canvas.drawingPolicy = fingerDraws ? .anyInput : .pencilOnly
         // Setting the tool again would interrupt a stroke in progress.
         if context.coordinator.shownTools != tools {
@@ -126,7 +124,8 @@ struct NoteCanvas: UIViewRepresentable {
         UIEditMenuInteractionDelegate, UITextViewDelegate, UIIndirectScribbleInteractionDelegate {
         var parent: NoteCanvas
         var shownTools: ToolSettings?
-        private var background: PDFBackground?
+        private var background: PageBackground?
+        private var shownPages: (size: CGSize, paper: Paper)?
         private var labels: [UUID: UILabel] = [:]
         private let layer: TextLayer
         private let outline = SelectionOutline()
@@ -150,10 +149,33 @@ struct NoteCanvas: UIViewRepresentable {
             layer = TextLayer(frame: CGRect(origin: .zero, size: parent.pageSize))
         }
 
-        func addBackground(_ view: PDFBackground, to canvas: PKCanvasView) {
+        /// Puts the paper or PDF behind the ink, again when a page is added or the paper changes.
+        func showPages(on canvas: PageCanvas) {
+            let (size, paper) = (parent.pageSize, parent.paper)
+            let old = shownPages
+            guard old?.size != size || old?.paper != paper else { return }
+            shownPages = (size, paper)
+            let view: PageBackground
+            if let pages = parent.pdf.flatMap(PDFPages.init) {
+                view = PageBackground(size: size) { pages.draw($0, in: $1) }
+            } else {
+                let count = parent.pageCount ?? 1
+                view = PageBackground(size: size) { paper.draw($0, in: $1, size: size, pageCount: count) }
+            }
             pinToOrigin(view)
+            let scale = canvas.zoomScale
+            view.transform = CGAffineTransform(scaleX: scale, y: scale)
+            background?.removeFromSuperview()
             background = view
             canvas.insertSubview(view, at: 0)
+            canvas.pageSize = size
+            canvas.contentSize = CGSize(width: size.width * scale, height: size.height * scale)
+            layer.bounds = CGRect(origin: .zero, size: size)
+            if let old, size.height > old.size.height {
+                let bottom = max(canvas.contentSize.height - canvas.bounds.height, 0)
+                canvas.setContentOffset(
+                    CGPoint(x: canvas.contentOffset.x, y: min((old.size.height + Paper.gap) * scale, bottom)), animated: true)
+            }
         }
 
         /// Scaling then keeps the top left corner in place.
@@ -303,7 +325,8 @@ struct NoteCanvas: UIViewRepresentable {
         private func type(at point: CGPoint) {
             guard let canvas = layer.superview as? UIScrollView else { return }
             let right = min(canvas.bounds.maxX / canvas.zoomScale, parent.pageSize.width)
-            let size: CGFloat = 24
+            // Looks the same size at every zoom.
+            let size = min(max(24 / canvas.zoomScale, 12), 60)
             let corner = CGPoint(x: point.x, y: max(point.y - size * 0.6, 0))
             let formula = Formula(
                 text: "", ink: PKDrawing(), origin: corner, fontSize: size, wrapWidth: max(right - point.x - 16, 120))

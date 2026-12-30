@@ -36,7 +36,7 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     # The note model is compiled in, so the test can prepare a note.
-    sources: [UITests, Sources/NoteStore.swift, Sources/PDFPages.swift]
+    sources: [UITests, Sources/NoteStore.swift, Sources/PDFPages.swift, Sources/Paper.swift]
     dependencies:
       - target: ChemNote
     settings:

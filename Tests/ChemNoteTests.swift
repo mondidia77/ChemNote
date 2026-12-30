@@ -184,6 +184,20 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(texts(), ["물 H"])
     }
 
+    func testOnlyAnEmptyLastPageCanBeRemoved() {
+        var note = sampleNote()
+        XCTAssertEqual(note.size, notePageSize)
+        XCTAssertFalse(note.canRemoveLastPage)
+        note.pageCount = 1
+        XCTAssertEqual(note.size.height, 1980)
+        XCTAssertFalse(note.canRemoveLastPage)
+        note.pageCount = 2
+        XCTAssertEqual(note.size.height, 3976)
+        XCTAssertTrue(note.canRemoveLastPage)
+        note.formulas.append(Formula(text: "x", ink: PKDrawing(), origin: CGPoint(x: 0, y: 2100), fontSize: 20))
+        XCTAssertFalse(note.canRemoveLastPage)
+    }
+
     func testHandsWritingToAnotherAppAndCleansTheAnswer() throws {
         let png = sampleNote().drawing.png(of: CGRect(x: 0, y: 0, width: 100, height: 50))
         let image = try XCTUnwrap(UIImage(data: Handoff(png: png, area: .zero).image))

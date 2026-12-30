@@ -41,19 +41,20 @@ final class PDFPages {
     }
 }
 
-/// Draws only the visible part of the PDF, again at a higher resolution after zooming in.
-final class PDFBackground: UIView {
+/// Draws only the visible part of the paper or PDF, again at a higher resolution after zooming in.
+final class PageBackground: UIView {
     private final class Tiles: CATiledLayer {
         override class func fadeDuration() -> CFTimeInterval { 0 }
     }
 
     override class var layerClass: AnyClass { Tiles.self }
 
-    private let pages: PDFPages
+    /// Called on background threads.
+    private let content: (CGRect, CGContext) -> Void
 
-    init(pages: PDFPages) {
-        self.pages = pages
-        super.init(frame: CGRect(origin: .zero, size: pages.size))
+    init(size: CGSize, content: @escaping (CGRect, CGContext) -> Void) {
+        self.content = content
+        super.init(frame: CGRect(origin: .zero, size: size))
         isUserInteractionEnabled = false
         isOpaque = false
         let tiles = layer as! CATiledLayer
@@ -66,6 +67,6 @@ final class PDFBackground: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
-        pages.draw(rect, in: context)
+        content(rect, context)
     }
 }

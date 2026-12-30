@@ -233,7 +233,9 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1")
         app.buttons["완료"].tap()
 
-        app.buttons["펜"].firstMatch.tap()
+        // Tapping the chosen pen would open its options.
+        let pen = app.buttons["펜"].firstMatch
+        if !pen.isSelected { pen.tap() }
         point(100, 200).press(forDuration: 0.05, thenDragTo: point(300, 220))
         app.buttons["텍스트 변환"].tap()
         point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
@@ -248,6 +250,46 @@ final class TouchTests: XCTestCase {
         shoot("h3 answer")
         XCTAssertTrue(app.descendants(matching: .any)
             .matching(NSPredicate(format: "value == %@", "H₂O 물")).firstMatch.exists)
+    }
+
+    func testPaperAndPages() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note(title: "Old")), as: UTF8.self)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        app.buttons["새 노트"].firstMatch.tap()
+        app.buttons["줄 노트"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        let pen = app.buttons["펜"].firstMatch
+        if !pen.isSelected { pen.tap() }
+        point(100, 200).press(forDuration: 0.05, thenDragTo: point(400, 200))
+        shoot("n1 lined")
+        func menu(_ item: String) {
+            app.buttons["페이지"].firstMatch.tap()
+            XCTAssertTrue(app.buttons[item].firstMatch.waitForExistence(timeout: 5))
+            app.buttons[item].firstMatch.tap()
+        }
+        menu("페이지 추가")
+        shoot("n2 second page")
+        point(100, 300).press(forDuration: 0.05, thenDragTo: point(400, 300))
+        menu("모눈")
+        shoot("n3 grid, ink on the second page")
+        page.pinch(withScale: 2, velocity: 2)
+        shoot("n4 zoomed")
+        app.buttons["페이지"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["빈 마지막 페이지 삭제"].firstMatch.isEnabled)
     }
 
     func testPicksAFont() throws {
@@ -341,7 +383,7 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Sample 2"].waitForExistence(timeout: 5))
 
         app.buttons["설정"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["인식 서비스"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["변환 방법"].firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         shoot("f settings")
         app.buttons["완료"].tap()

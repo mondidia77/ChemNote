@@ -25,7 +25,8 @@ struct NoteEditor: View {
             ToolBar(settings: $tools, ref: ref)
             NoteCanvas(
                 drawing: $note.drawing, formulas: $note.formulas, selected: $selected,
-                pageSize: note.size, pdf: note.pdfSize == nil ? nil : note.pdfURL,
+                pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
+                pdf: note.pdfSize == nil ? nil : note.pdfURL,
                 tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform
             )
             .background(Color(.systemGray5))
@@ -51,6 +52,18 @@ struct NoteEditor: View {
                             showingSettings = true
                         } else {
                             selecting.toggle()
+                        }
+                    }
+                }
+                if note.pdfSize == nil {
+                    Menu("페이지", systemImage: "doc.badge.gearshape") {
+                        if let count = note.pageCount {
+                            Button("페이지 추가", systemImage: "plus") { note.pageCount = count + 1 }
+                            Button("빈 마지막 페이지 삭제", systemImage: "minus") { note.pageCount = count - 1 }
+                                .disabled(!note.canRemoveLastPage)
+                        }
+                        Picker("용지", selection: Binding(get: { note.paper ?? .plain }, set: { note.paper = $0 })) {
+                            ForEach(Paper.allCases, id: \.self) { Text($0.name).tag($0) }
                         }
                     }
                 }
