@@ -562,6 +562,47 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(larger.path.first).size.width, try XCTUnwrap(box.path.first).size.width, accuracy: 0.1)
     }
 
+    func testProbeInk() throws {
+        func count(_ image: UIImage) -> Int {
+            guard let picture = image.cgImage, let context = CGContext(
+                data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: picture.width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                let data = context.data else { return -1 }
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+            let bytes = data.assumingMemoryBound(to: UInt8.self)
+            return stride(from: 3, to: picture.width * picture.height * 4, by: 4).filter { bytes[$0] > 60 }.count
+        }
+        let shapes: [(String, CleanShape)] = [
+            ("level", CleanShape(points: [CGPoint(x: 20, y: 100), CGPoint(x: 180, y: 100)], hasCorners: true)),
+            ("upright", CleanShape(points: [CGPoint(x: 100, y: 20), CGPoint(x: 100, y: 180)], hasCorners: true)),
+            ("tilted", CleanShape(points: [CGPoint(x: 20, y: 100), CGPoint(x: 180, y: 110)], hasCorners: true)),
+            ("hexagon", ShapeKind.hexagon.shapes(from: CGPoint(x: 20, y: 20), to: CGPoint(x: 180, y: 180))[0]),
+        ]
+        let area = CGRect(x: 0, y: 0, width: 200, height: 200)
+        for round in 1...2 {
+            for pen in ToolSettings.pens {
+                for width in [pen.type.validWidthRange.lowerBound, pen.type.defaultWidth] {
+                    let tool = PKInkingTool(pen.type, color: .black, width: width)
+                    for (name, shape) in shapes {
+                        let stroke = shape.stroke(with: tool)
+                        let ink = PKDrawing(strokes: [stroke])
+                        print("PROBE", round, pen.name, width, name, "ink", count(ink.ink(in: area, scale: 2)),
+                            "plain", count(ink.image(from: area, scale: 2)), "low", count(ink.ink(in: CGRect(x: 0, y: 80, width: 200, height: 40), scale: 2)),
+                            "bounds", stroke.renderBounds)
+                    }
+                }
+            }
+        }
+        // The same picture as the failing test, then the same after a pause.
+        let line = PKDrawing(strokes: ShapeKind.line.shapes(at: CGPoint(x: 60, y: 20), size: 100, on: CGSize(width: 600, height: 800)).map {
+            $0.stroke(with: PKInkingTool(.pen, color: .black, width: 3))
+        })
+        let small = CGRect(x: 0, y: 0, width: 120, height: 40)
+        print("PROBE small", count(line.ink(in: small, scale: 2)), line.strokes.map(\.renderBounds))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        print("PROBE small later", count(line.ink(in: small, scale: 2)))
+    }
+
     func testMakesShapesToPlace() throws {
         let page = CGSize(width: 600, height: 800)
         for kind in ShapeKind.allCases {
