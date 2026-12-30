@@ -196,10 +196,20 @@ struct NoteEditor: View {
         List {
             ForEach(note.formulas.filter { $0.ink == nil }) { formula in
                 HStack(spacing: 20) {
-                    TextField("변환한 텍스트", text: binding(for: formula).text, axis: .vertical)
-                        .font(.title3)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                    VStack(alignment: .leading, spacing: 4) {
+                        TextField("변환한 텍스트", text: binding(for: formula).text, axis: .vertical)
+                            .font(.title3)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        if formula.isSentence != true {
+                            ForEach(formulaWarnings(formula.text), id: \.self) { warning in
+                                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                    .labelStyle(.titleAndIcon)
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
                     if formula.area != nil {
                         Button("텍스트로 교체") { updatePage { $0.placeText(formula.id) } }
                     }
@@ -313,10 +323,10 @@ struct NoteEditor: View {
     }
 
     private func convertOnDevice(_ ink: PKDrawing) {
-        convert(ink) { try await Task.detached { try readSentences(in: ink) }.value }
+        convert(ink, isSentence: true) { try await Task.detached { try readSentences(in: ink) }.value }
     }
 
-    private func convert(_ ink: PKDrawing, reading: @escaping () async throws -> [String]) {
+    private func convert(_ ink: PKDrawing, isSentence: Bool? = nil, reading: @escaping () async throws -> [String]) {
         let area = ink.bounds
         let strokes = ink.strokes.map(\.path.creationDate)
         busy = true
@@ -327,7 +337,9 @@ struct NoteEditor: View {
                 if found.isEmpty {
                     self.error = "글자를 찾지 못했습니다. 또렷하게 써 보세요."
                 } else {
-                    note.formulas.append(Formula(text: found.joined(separator: "\n"), area: area, strokes: strokes))
+                    var formula = Formula(text: found.joined(separator: "\n"), area: area, strokes: strokes)
+                    formula.isSentence = isSentence
+                    note.formulas.append(formula)
                 }
             } catch {
                 self.error = error.localizedDescription

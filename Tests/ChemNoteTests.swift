@@ -15,6 +15,26 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(try parseLines(Data(openAI.utf8), from: .openAI), ["H₂SO₄"])
     }
 
+    func testWarnsAboutFormulasThatCannotBeRight() {
+        for right in [
+            "2H₂ + O₂ → 2H₂O", "2H₂(g) + O₂ (g) → 2H₂O(l)", "CuSO₄·5H₂O → CuSO₄ + 5H₂O", "K₄[Fe(CN)₆]", "Zn → Zn²⁺ + 2e⁻",
+            "Ag⁺(aq) + Cl⁻(aq) → AgCl(s)↓", "N₂ + 3H₂ ⇌ 2NH₃", "CaCO₃ →[열] CaO + CO₂", "2KClO₃ →[Δ, MnO₂] 2KCl + 3O₂",
+            "MnO₄⁻ + 5Fe²⁺ + 8H⁺ → Mn²⁺ + 5Fe³⁺ + 4H₂O", "Fe²⁺ + 6CN⁻ → [Fe(CN)₆]⁴⁻", "H₂ + ½O₂ → H₂O", "H₂ + 1/2 O₂ → H₂O",
+            "H₂ + 0.5O₂ -> H₂O", "2H2+O2->2H2O", "CH₂=CH₂ + H₂ → CH₃-CH₃", "오늘은 산화 환원을 배웠다", "Oxidation is loss.", "¹⁴CO₂", ""
+        ] {
+            XCTAssertEqual(formulaWarnings(right), [], right)
+        }
+        XCTAssertEqual(formulaWarnings("H₂ + O₂ → H₂O"), ["양쪽 원자 수가 다릅니다: O"])
+        XCTAssertEqual(formulaWarnings("Fe²⁺ → Fe³⁺"), ["양쪽 전하의 합이 다릅니다."])
+        XCTAssertEqual(formulaWarnings("Cu + Ag⁺ → Cu²⁺ + 2Ag"), ["양쪽 원자 수가 다릅니다: Ag", "양쪽 전하의 합이 다릅니다."])
+        XCTAssertEqual(formulaWarnings("Xx₂O"), ["없는 원소 기호: Xx"])
+        XCTAssertEqual(formulaWarnings("산화\nH₂ → 2H₂"), ["2번째 줄: 양쪽 원자 수가 다릅니다: H"])
+        // Must not look as if it were right.
+        for unreadable in ["수소 + 산소 → 물", "H₂ + → H₂O", "Ca(OH₂ → CaO", "²³⁸U → ²³⁴Th + ⁴He", "1/0H₂ → H₂"] {
+            XCTAssertEqual(formulaWarnings(unreadable), ["읽을 수 없는 부분이 있어 식을 검사하지 못했습니다."], unreadable)
+        }
+    }
+
     func testReportsRefusalsAndServerErrors() {
         XCTAssertThrowsError(try parseLines(Data(#"{"stop_reason":"refusal","content":[]}"#.utf8), from: .claude))
         XCTAssertEqual(serverMessage(Data(#"{"error":{"message":"bad key"}}"#.utf8)), "bad key")

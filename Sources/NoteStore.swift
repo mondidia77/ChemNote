@@ -18,6 +18,8 @@ struct Formula: Codable, Equatable, Identifiable {
     var fontName: String?
     /// Where typed text starts a new line. Converted text keeps the lines of the handwriting.
     var wrapWidth: CGFloat?
+    /// Converted as a sentence, so there is no formula to check.
+    var isSentence: Bool?
 
     /// A typed text that was left empty, which nobody could see or find.
     var isBlankTyping: Bool { ink != nil && area == nil && text.allSatisfy(\.isWhitespace) }

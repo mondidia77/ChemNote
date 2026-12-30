@@ -59,6 +59,29 @@ final class TouchTests: XCTestCase {
         expectSelection(true, "6 selected at the new size")
     }
 
+    func testShowsWarningsBelowConvertedFormulas() throws {
+        continueAfterFailure = false
+        let area = CGRect(x: 100, y: 100, width: 300, height: 60)
+        var sentence = Formula(text: "Xx₂O", area: area)
+        sentence.isSentence = true
+        let note = Note(formulas: [sentence, Formula(text: "H₂ + O₂ → H₂O", area: area), Formula(text: "2H₂ + O₂ → 2H₂O", area: area)])
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["note"].firstMatch.tap()
+
+        XCTAssertTrue(app.staticTexts["양쪽 원자 수가 다릅니다: O"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "없는 원소")).count, 0)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "f1 warning"
+        shot.lifetime = .keepAlways
+        add(shot)
+        // It can still be put on the page.
+        app.buttons.matching(identifier: "텍스트로 교체").element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["양쪽 원자 수가 다릅니다: O"].waitForNonExistence(timeout: 5))
+    }
+
     /// The canvas hides the text view from the test, so the keyboard and the saved text are checked instead.
     func testDoubleTapEditsText() throws {
         continueAfterFailure = false
