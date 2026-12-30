@@ -647,6 +647,9 @@ final class TouchTests: XCTestCase {
         app.buttons["설정"].firstMatch.tap()
         XCTAssertTrue(app.switches["손가락으로 필기"].firstMatch.waitForExistence(timeout: 5))
         for _ in 0..<3 { app.collectionViews.firstMatch.swipeUp() }
+        // One for each pen. Their ink was too thin to see when it had the width of the tool.
+        let shown = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "화면에 보임"))
+        XCTAssertEqual(shown.count, 4)
         let log = XCTAttachment(screenshot: app.screenshot())
         log.name = "z2 log"
         log.lifetime = .keepAlways
