@@ -7,7 +7,7 @@ permissions:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 75
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Generate the Xcode project
@@ -26,15 +26,35 @@ jobs:
           name: ChemNote
           path: ChemNote.ipa
           if-no-files-found: error
+  # In parts at the same time. The last part is everything that the others leave, so that new tests always run.
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: pages
+            tests: "-only-testing:ChemNoteUITests/TouchTests/testPaperAndPages -only-testing:ChemNoteUITests/TouchTests/testConvertsThroughAnotherApp -only-testing:ChemNoteUITests/TouchTests/testPenOptionsAndTextTool"
+          - part: shapes
+            tests: "-only-testing:ChemNoteUITests/TouchTests/testShapesTapesAndSearch -only-testing:ChemNoteUITests/TouchTests/testPlacesShapesByTouch -only-testing:ChemNoteUITests/TouchTests/testStraightensOnShortAndLongPDFs"
+          - part: rest
+            tests: "-skip-testing:ChemNoteUITests/TouchTests/testPaperAndPages -skip-testing:ChemNoteUITests/TouchTests/testConvertsThroughAnotherApp -skip-testing:ChemNoteUITests/TouchTests/testPenOptionsAndTextTool -skip-testing:ChemNoteUITests/TouchTests/testShapesTapesAndSearch -skip-testing:ChemNoteUITests/TouchTests/testPlacesShapesByTouch -skip-testing:ChemNoteUITests/TouchTests/testStraightensOnShortAndLongPDFs"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen
       - name: Test on an iPad simulator
         run: |
           device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPad"))] | last | .udid')
-          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -resultBundlePath build/test.xcresult
+          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -resultBundlePath build/test.xcresult ${{ matrix.tests }}
       - name: Export the test screenshots
         if: always()
         run: xcrun xcresulttool export attachments --path build/test.xcresult --output-path build/screenshots
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.part }}
           path: build/screenshots
