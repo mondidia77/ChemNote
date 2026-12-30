@@ -2,7 +2,7 @@ import PencilKit
 import SwiftUI
 
 extension Note {
-    /// Draws one page as it looks in the editor, with its corner at the origin of the current context.
+    /// Draws a page or a part of the note as it looks in the editor, with its corner at the origin of the current context.
     private func draw(_ frame: CGRect, of pdf: PDFPages?, in context: CGContext, inkScale: CGFloat) {
         context.saveGState()
         defer { context.restoreGState() }
@@ -32,11 +32,22 @@ extension Note {
         guard frames.indices.contains(page) else { return nil }
         var frame = frames[page]
         frame.size.height = min(frame.height, Paper.pageHeight)
-        let scale = 400 / frame.width
+        return picture(of: frame, scale: 400 / frame.width)
+    }
+
+    /// A sharp picture of any part of the note.
+    func capture(_ area: CGRect) -> UIImage {
+        picture(of: area, scale: min(3, 4000 / max(area.width, area.height)))
+    }
+
+    private func picture(of frame: CGRect, scale: CGFloat) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let size = CGSize(width: 400, height: frame.height * scale)
+        let size = CGSize(width: frame.width * scale, height: frame.height * scale)
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            // Also between the pages.
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
             context.cgContext.scaleBy(x: scale, y: scale)
             draw(frame, of: pdf, in: context.cgContext, inkScale: scale)
         }

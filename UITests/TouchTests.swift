@@ -239,6 +239,13 @@ final class TouchTests: XCTestCase {
         if !pen.isSelected { pen.tap() }
         point(100, 200).press(forDuration: 0.05, thenDragTo: point(300, 220))
         app.buttons["올가미"].tap()
+        // Tapping it again shows the shapes.
+        app.buttons["올가미"].tap()
+        XCTAssertTrue(app.buttons["사각형"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["사각형"].firstMatch.tap()
+        shoot("l0 shapes")
+        point(700, 500).tap()
+        XCTAssertTrue(app.buttons["사각형"].firstMatch.waitForNonExistence(timeout: 5))
         let convert = app.descendants(matching: .any)["텍스트로 변환"].firstMatch
         point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
         XCTAssertTrue(convert.waitForExistence(timeout: 5))
@@ -253,7 +260,22 @@ final class TouchTests: XCTestCase {
         app.buttons["실행 취소"].tap()
         shoot("l4 both undone")
         point(60, 350).press(forDuration: 0.05, thenDragTo: point(700, 550))
-        XCTAssertFalse(convert.waitForExistence(timeout: 2))
+        // Without handwriting the area can still be captured.
+        let copy = app.descendants(matching: .any)["캡처 복사"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertFalse(convert.exists)
+        UIPasteboard.general.string = ""
+        copy.tap()
+        sleep(1)
+        XCTAssertTrue(UIPasteboard.general.hasImages)
+        point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
+        let share = app.descendants(matching: .any)["캡처 공유"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        share.tap()
+        sleep(2)
+        shoot("l5 share")
+        point(1000, 600).tap()
+        sleep(1)
         point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
         XCTAssertTrue(convert.waitForExistence(timeout: 5))
         convert.tap()
@@ -434,6 +456,16 @@ final class TouchTests: XCTestCase {
         app.buttons["실행 취소"].tap()
         sleep(1)
         shoot("e erasing undone")
+
+        app.buttons["PDF 텍스트 선택"].tap()
+        point(112 * scale, 130 * scale).press(forDuration: 0.05, thenDragTo: point(300 * scale, 135 * scale))
+        let copy = app.descendants(matching: .any)["복사"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        shoot("e text of the PDF")
+        UIPasteboard.general.image = UIImage(systemName: "circle")
+        copy.tap()
+        sleep(1)
+        XCTAssertTrue(UIPasteboard.general.hasStrings)
 
         app.buttons["PDF로 내보내기"].firstMatch.tap()
         sleep(3)

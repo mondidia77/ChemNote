@@ -21,12 +21,12 @@ struct NoteEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ToolBar(settings: $tools, ref: ref)
+            ToolBar(settings: $tools, ref: ref, isPDF: note.pdfSize != nil)
             NoteCanvas(
                 drawing: $note.drawing, formulas: $note.formulas, selected: $selected,
                 pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
                 pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
-                tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: convert
+                tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: convert, capture: note.capture
             )
             .background(Color(.systemGray5))
             if note.formulas.contains(where: { $0.ink == nil }) { formulaList }
@@ -85,6 +85,7 @@ struct NoteEditor: View {
             tools.kind = tools.kind == .eraser ? toolBeforeEraser : .eraser
         }
         .onAppear {
+            if note.pdfSize == nil, tools.kind == .select { tools.kind = .pen }
             if note.pdfSize != nil, PDFPages(url: note.pdfURL) == nil {
                 error = "이 노트의 PDF 파일을 열 수 없습니다. 필기는 그대로 있습니다."
             }

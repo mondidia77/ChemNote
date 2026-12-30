@@ -201,10 +201,9 @@ final class ChemNoteTests: XCTestCase {
     func testLassoPicksStrokesAndConvertsOnlyThose() throws {
         var note = sampleNote()
         let ring = [CGPoint(x: 20, y: 0), CGPoint(x: 80, y: 0), CGPoint(x: 80, y: 60), CGPoint(x: 20, y: 60), CGPoint(x: 21, y: 2)]
-        XCTAssertEqual(note.drawing.strokes(inside: lassoShape(ring)), [0])
-        // A straight line stands for a box.
-        XCTAssertEqual(note.drawing.strokes(inside: lassoShape([CGPoint(x: 250, y: 0), CGPoint(x: 350, y: 60)])), [1])
-        XCTAssertEqual(note.drawing.strokes(inside: lassoShape([CGPoint(x: 100, y: 0), CGPoint(x: 200, y: 60)])), [])
+        XCTAssertEqual(note.drawing.strokes(inside: lassoShape(ring, isRectangle: false)), [0])
+        XCTAssertEqual(note.drawing.strokes(inside: lassoShape([CGPoint(x: 250, y: 0), CGPoint(x: 350, y: 60)], isRectangle: true)), [1])
+        XCTAssertEqual(note.drawing.strokes(inside: lassoShape([CGPoint(x: 100, y: 0), CGPoint(x: 200, y: 60)], isRectangle: true)), [])
 
         // The second stroke is in the same area but was not picked.
         note.formulas = [Formula(
@@ -262,6 +261,33 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(note.pageFrames.map(\.height), [700, 2000])
         note.arrangePages([1, 0])
         XCTAssertEqual(note.pdfOrder, [0, 1])
+    }
+
+    func testSelectsTheTextOfAPDFAndCapturesIt() throws {
+        let file = URL.temporaryDirectory.appending(path: "Text.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: file) { context in
+            for word in ["Benzene", "Toluene"] {
+                context.beginPage()
+                (word as NSString).draw(at: CGPoint(x: 100, y: 100), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
+            }
+        }
+        // A note is twice as wide as this PDF. The second page is shown first.
+        let pages = try XCTUnwrap(PDFPages(url: file, order: [1, 0]))
+        let first = try XCTUnwrap(pages.text(from: CGPoint(x: 190, y: 240), to: CGPoint(x: 700, y: 250)))
+        XCTAssertEqual(first.text.trimmingCharacters(in: .whitespacesAndNewlines), "Toluene")
+        XCTAssertTrue(CGRect(x: 180, y: 180, width: 400, height: 130).contains(try XCTUnwrap(first.lines.first)))
+        let second = try XCTUnwrap(pages.text(from: CGPoint(x: 190, y: 2256), to: CGPoint(x: 700, y: 2266)))
+        XCTAssertEqual(second.text.trimmingCharacters(in: .whitespacesAndNewlines), "Benzene")
+
+        let store = NoteStore()
+        let id = try XCTUnwrap(store.importPDF(file))
+        let note = try XCTUnwrap(store.notes.first { $0.id == id })
+        defer { store.delete(note) }
+        let capture = XCTAttachment(image: note.capture(CGRect(x: 180, y: 180, width: 400, height: 130)))
+        capture.name = "x2 capture"
+        capture.lifetime = .keepAlways
+        add(capture)
+        XCTAssertEqual(note.capture(CGRect(x: 0, y: 0, width: 400, height: 100)).size, CGSize(width: 1200, height: 300))
     }
 
     func testFoldersKeepTheirNotes() throws {

@@ -4,7 +4,7 @@ import PencilKit
 /// The chosen writing tool. Kept for the next note and the next launch.
 struct ToolSettings: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case pen, highlighter, eraser, lasso, text
+        case pen, highlighter, eraser, lasso, text, select
 
         var name: String {
             switch self {
@@ -13,6 +13,7 @@ struct ToolSettings: Codable, Equatable {
             case .eraser: "지우개"
             case .lasso: "올가미"
             case .text: "텍스트"
+            case .select: "PDF 텍스트 선택"
             }
         }
 
@@ -23,8 +24,12 @@ struct ToolSettings: Codable, Equatable {
             case .eraser: "eraser"
             case .lasso: "lasso"
             case .text: "character.cursor.ibeam"
+            case .select: "selection.pin.in.out"
             }
         }
+
+        /// Whether tapping the chosen tool again shows more to choose from.
+        var hasOptions: Bool { self == .pen || self == .highlighter || self == .lasso }
     }
 
     static let pens: [(name: String, type: PKInk.InkType)] = [
@@ -42,6 +47,7 @@ struct ToolSettings: Codable, Equatable {
     var penWidths = [0.6, 1, 2.2]
     var highlighterWidths = [0.6, 1, 2.2]
     var erasesStrokes = true
+    var lassoIsRectangle = false
 
     /// Color and width of the current tool. Only used for the pen and the highlighter.
     var color: Int {
@@ -84,7 +90,7 @@ struct ToolSettings: Codable, Equatable {
                 inkType, color: UIColor(Color(hex: color)).withAlphaComponent(kind == .highlighter ? 0.4 : 1), width: points)
         case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.bitmap, width: 24)
         // The canvas does not draw with these.
-        case .lasso, .text: PKLassoTool()
+        case .lasso, .text, .select: PKLassoTool()
         }
     }
 
@@ -125,6 +131,7 @@ extension Color {
 struct ToolBar: View {
     @Binding var settings: ToolSettings
     let ref: CanvasRef
+    let isPDF: Bool
     @State private var showingOptions = false
 
     var body: some View {
@@ -133,10 +140,10 @@ struct ToolBar: View {
                 iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
                 iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
                 separator
-                ForEach(ToolSettings.Kind.allCases, id: \.self) { kind in
+                ForEach(ToolSettings.Kind.allCases.filter { $0 != .select || isPDF }, id: \.self) { kind in
                     toolButton(kind)
                 }
-                if settings.kind != .lasso, settings.kind != .text { separator }
+                if settings.kind != .text { separator }
                 switch settings.kind {
                 case .pen, .highlighter:
                     colors
@@ -150,11 +157,11 @@ struct ToolBar: View {
                     .pickerStyle(.segmented)
                     .fixedSize()
                 case .lasso:
-                    Text("필기를 감싸면 변환·복사·삭제 메뉴가 나옵니다")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    hint("감싸면 변환·캡처·복사 메뉴가 나옵니다. 올가미를 한 번 더 누르면 모양을 고릅니다.")
                 case .text:
                     EmptyView()
+                case .select:
+                    hint("PDF 글자 위를 끌면 복사할 수 있습니다. 스캔한 PDF에는 글자가 없습니다.")
                 }
             }
             .padding(.horizontal, 12)
@@ -164,6 +171,10 @@ struct ToolBar: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(.secondary)
+    }
+
     private var separator: some View {
         Divider().frame(height: 24).padding(.horizontal, 6)
     }
@@ -171,20 +182,33 @@ struct ToolBar: View {
     private func toolButton(_ kind: ToolSettings.Kind) -> some View {
         let isOn = settings.kind == kind
         return button(kind.name, isOn: isOn) {
-            if isOn, kind.icon == nil { showingOptions = true } else { settings.kind = kind }
+            if isOn, kind.hasOptions { showingOptions = true } else { settings.kind = kind }
         } label: {
             if let icon = kind.icon {
-                Image(systemName: icon).font(.title3)
+                Image(systemName: kind == .lasso && settings.lassoIsRectangle ? "rectangle.dashed" : icon).font(.title3)
             } else if kind == .highlighter {
                 PenIcon(type: .marker, color: Color(hex: settings.highlighterColor))
             } else {
                 PenIcon(type: PKInk.InkType(rawValue: settings.penType) ?? .pen, color: Color(hex: settings.penColor))
             }
         }
-        .accessibilityHint(isOn && kind.icon == nil ? "한 번 더 누르면 종류와 두께를 고릅니다" : "")
+        .accessibilityHint(isOn && kind.hasOptions ? "한 번 더 누르면 종류를 고릅니다" : "")
         .popover(isPresented: Binding(get: { showingOptions && isOn }, set: { showingOptions = $0 })) {
-            options.presentationCompactAdaptation(.popover)
+            Group {
+                if kind == .lasso { lassoOptions } else { options }
+            }
+            .presentationCompactAdaptation(.popover)
         }
+    }
+
+    private var lassoOptions: some View {
+        Picker("올가미 모양", selection: $settings.lassoIsRectangle) {
+            Text("자유형").tag(false)
+            Text("사각형").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .padding(20)
+        .frame(width: 260)
     }
 
     /// Kind of pen and width, shown when the chosen pen or highlighter is tapped again.
