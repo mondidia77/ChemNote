@@ -19,9 +19,9 @@ struct SettingsView: View {
                 } header: {
                     Text("변환 방법")
                 } footer: {
-                    Text(viaApp
+                    Text("화학식을 변환할 때 씁니다. 문장과 단어는 설정 없이 이 iPad에서 바로 변환합니다.\n" + (viaApp
                         ? "API 키 없이, 로그인해 둔 앱에 필기 이미지를 붙여넣고 답을 복사해 옵니다. 그 계정의 사용량과 약관이 적용됩니다."
-                        : "끄면 아래 API 키로 앱 안에서 바로 변환합니다.")
+                        : "끄면 아래 API 키로 앱 안에서 바로 변환합니다."))
                 }
                 if !viaApp {
                     Section {

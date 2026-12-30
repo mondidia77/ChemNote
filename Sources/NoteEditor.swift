@@ -36,7 +36,7 @@ struct NoteEditor: View {
             pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
             marks: found, currentMark: currentFound,
-            tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: convert, capture: note.capture
+            tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, isFormula: $1) }, capture: note.capture
         )
         .background(Color(.systemGray5))
     }
@@ -213,27 +213,36 @@ struct NoteEditor: View {
         DispatchQueue.main.async { canvas.undoManager?.removeAllActions() }
     }
 
-    private func convert(_ ink: PKDrawing) {
+    private func convert(_ ink: PKDrawing, isFormula: Bool) {
         guard !busy else { return }
+        guard isFormula else { return convertOnDevice(ink) }
         guard viaApp || APIKey.load(for: provider) != nil else {
             showingSettings = true
             return
         }
-        let area = ink.bounds
-        let strokes = ink.strokes.map(\.path.creationDate)
         // Some white around the writing makes it easier to read.
-        let png = ink.png(of: area.insetBy(dx: -20, dy: -20))
+        let png = ink.png(of: ink.bounds.insetBy(dx: -20, dy: -20))
         if viaApp {
-            var new = Handoff(png: png, area: area)
-            new.strokes = strokes
+            var new = Handoff(png: png, area: ink.bounds)
+            new.strokes = ink.strokes.map(\.path.creationDate)
             handoff = new
             return
         }
+        convert(ink) { [provider] in try await recognizeText(png: png, using: provider) }
+    }
+
+    private func convertOnDevice(_ ink: PKDrawing) {
+        convert(ink) { try await Task.detached { try readSentences(in: ink) }.value }
+    }
+
+    private func convert(_ ink: PKDrawing, reading: @escaping () async throws -> [String]) {
+        let area = ink.bounds
+        let strokes = ink.strokes.map(\.path.creationDate)
         busy = true
         Task {
             defer { busy = false }
             do {
-                let found = try await recognizeText(png: png, using: provider)
+                let found = try await reading()
                 if found.isEmpty {
                     self.error = "글자를 찾지 못했습니다. 또렷하게 써 보세요."
                 } else {

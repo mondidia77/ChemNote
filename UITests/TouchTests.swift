@@ -281,6 +281,11 @@ final class TouchTests: XCTestCase {
         point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
         XCTAssertTrue(convert.waitForExistence(timeout: 5))
         convert.tap()
+        let formula = app.descendants(matching: .any)["화학식"].firstMatch
+        XCTAssertTrue(formula.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["문장·단어"].firstMatch.exists)
+        shoot("l6 kinds of conversion")
+        formula.tap()
         XCTAssertTrue(app.buttons["이미지 복사하고 Claude 열기"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["이미지 복사하고 Gemini 열기"].exists)
         UIPasteboard.general.string = "```\nH₂O 물\n```"

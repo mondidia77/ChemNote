@@ -90,7 +90,8 @@ struct NoteCanvas: UIViewRepresentable {
     let fingerDraws: Bool
     let ref: CanvasRef
     let onAction: (TextAction, Formula) -> Void
-    let onConvert: (PKDrawing) -> Void
+    /// Gets the handwriting and whether it is a formula instead of words.
+    let onConvert: (PKDrawing, Bool) -> Void
     let capture: (CGRect) -> UIImage
 
     func makeUIView(context: Context) -> PageCanvas {
@@ -703,7 +704,10 @@ struct NoteCanvas: UIViewRepresentable {
                 item("캡처 공유") { [weak self] _ in self?.shareCapture() }
             ]
             if !hasPicked { return UIMenu(children: captures) }
-            let convert = item("변환") { [weak self] in self?.parent.onConvert($0) }
+            let convert = UIMenu(title: "변환", children: [
+                item("화학식") { [weak self] in self?.parent.onConvert($0, true) },
+                item("문장·단어") { [weak self] in self?.parent.onConvert($0, false) }
+            ])
             // Short enough to show everything at once.
             let others: [UIMenuElement] = [
                 UIMenu(title: "캡처", children: captures),

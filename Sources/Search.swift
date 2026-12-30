@@ -36,7 +36,7 @@ extension Note {
                 let time = stroke.path.creationDate.timeIntervalSinceReferenceDate * 1000
                 return [CGFloat(time), bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].map { Int($0.rounded()) }
             }
-            return try old.first { $0.key == key } ?? ReadPage(key: key, lines: read(strokes, on: page))
+            return try old.first { $0.key == key } ?? ReadPage(key: key, lines: readLines(strokes, on: page))
         }
         if pages.map(\.key) != old.map(\.key) {
             // Only saves time, without it the note is read again.
@@ -44,35 +44,56 @@ extension Note {
         }
         return pages.flatMap(\.lines)
     }
+}
 
-    /// Done on the device, nothing is sent anywhere.
-    private func read(_ strokes: [PKStroke], on page: CGRect) throws -> [WrittenLine] {
-        let ink = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
-        let area = ink.insetBy(dx: -30, dy: -30).intersection(page)
-        guard !area.isEmpty else { return [] }
-        let picture = PKDrawing(strokes: strokes).ink(in: area, scale: min(2, 4000 / max(area.width, area.height)))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = picture.scale
-        let whole = CGRect(origin: .zero, size: area.size)
-        let white = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(whole)
-            picture.draw(in: whole)
+/// Reads handwriting on the device, nothing is sent anywhere. Slow, so not for the main thread.
+/// `asSentences` prefers real words, which would spoil formulas.
+private func readLines(_ strokes: [PKStroke], on page: CGRect = .infinite, asSentences: Bool = false) throws -> [WrittenLine] {
+    let ink = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
+    let area = ink.insetBy(dx: -30, dy: -30).intersection(page)
+    guard !area.isEmpty else { return [] }
+    let picture = PKDrawing(strokes: strokes).ink(in: area, scale: min(2, 4000 / max(area.width, area.height)))
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = picture.scale
+    let whole = CGRect(origin: .zero, size: area.size)
+    let white = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
+        UIColor.white.setFill()
+        context.fill(whole)
+        picture.draw(in: whole)
+    }
+    guard let image = white.cgImage else { return [] }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLanguages = ["ko-KR", "en-US"]
+    request.usesLanguageCorrection = asSentences
+    // The default leaves out small writing on a full page.
+    request.minimumTextHeight = 0.005
+    try VNImageRequestHandler(cgImage: image).perform([request])
+    return (request.results ?? []).map { line in
+        let box = line.boundingBox
+        return WrittenLine(guesses: line.topCandidates(5).map(\.string), frame: CGRect(
+            x: area.minX + box.minX * area.width, y: area.minY + (1 - box.maxY) * area.height,
+            width: box.width * area.width, height: box.height * area.height))
+    }
+}
+
+/// The handwritten words and sentences, one string per line.
+func readSentences(in ink: PKDrawing) throws -> [String] {
+    joinedRows(try readLines(ink.strokes, asSentences: true))
+}
+
+/// Words far apart are read separately, so those beside each other are put together again.
+func joinedRows(_ lines: [WrittenLine]) -> [String] {
+    var rows: [[WrittenLine]] = []
+    for line in lines.sorted(by: { $0.frame.midY < $1.frame.midY }) {
+        if let last = rows.last?.last,
+           abs(last.frame.midY - line.frame.midY) < min(last.frame.height, line.frame.height) / 2 {
+            rows[rows.count - 1].append(line)
+        } else {
+            rows.append([line])
         }
-        guard let image = white.cgImage else { return [] }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLanguages = ["ko-KR", "en-US"]
-        // Would turn formulas into words.
-        request.usesLanguageCorrection = false
-        // The default leaves out small writing on a full page.
-        request.minimumTextHeight = 0.005
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).map { line in
-            let box = line.boundingBox
-            return WrittenLine(guesses: line.topCandidates(5).map(\.string), frame: CGRect(
-                x: area.minX + box.minX * area.width, y: area.minY + (1 - box.maxY) * area.height,
-                width: box.width * area.width, height: box.height * area.height))
-        }
+    }
+    return rows.map { row in
+        row.sorted { $0.frame.minX < $1.frame.minX }.compactMap(\.guesses.first).joined(separator: " ")
     }
 }
 

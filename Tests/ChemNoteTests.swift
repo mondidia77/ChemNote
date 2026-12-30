@@ -423,18 +423,7 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(try note.find("h2o").count, 1)
         XCTAssertEqual(try note.find(" ").count, 0)
 
-        // HELLO in block letters.
-        let letters: [[(CGFloat, CGFloat)]] = [
-            [(0, 0), (0, 80)], [(45, 0), (45, 80)], [(0, 40), (45, 40)],
-            [(115, 0), (75, 0), (75, 80), (115, 80)], [(75, 40), (110, 40)],
-            [(145, 0), (145, 80), (185, 80)], [(210, 0), (210, 80), (250, 80)],
-            [(280, 10), (295, 0), (310, 0), (325, 10), (325, 70), (310, 80), (295, 80), (280, 70), (280, 10)]
-        ]
-        let pen = PKInkingTool(.pen, color: .black, width: 6)
-        note = Note(pageCount: 2)
-        note.drawing = PKDrawing(strokes: letters.map { letter in
-            CleanShape(points: letter.map { CGPoint(x: 300 + $0.0, y: 2500 + $0.1) }).stroke(with: pen)
-        })
+        note = Note(drawing: hello(at: CGPoint(x: 300, y: 2500)), pageCount: 2)
         defer { try? FileManager.default.removeItem(at: note.linesURL) }
         let read = try note.handwriting()
         print("READ", read.map(\.guesses))
@@ -457,6 +446,29 @@ final class ChemNoteTests: XCTestCase {
         let found = try XCTUnwrap(PDFPages(url: file, order: [1, 0])).find("BENZENE")
         XCTAssertEqual(found.count, 1)
         XCTAssertGreaterThan(try XCTUnwrap(found.first).minY, 2016)
+    }
+
+    func testReadsSentencesOnTheDevice() throws {
+        XCTAssertEqual(try readSentences(in: hello(at: CGPoint(x: 100, y: 100))).map(\.searchKey), ["hello"])
+        XCTAssertEqual(try readSentences(in: PKDrawing()), [])
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat) -> WrittenLine {
+            WrittenLine(guesses: [text], frame: CGRect(x: x, y: y, width: 80, height: 30))
+        }
+        XCTAssertEqual(joinedRows([line("끓는다", 200, 8), line("둘째 줄", 0, 60), line("물이", 0, 12)]), ["물이 끓는다", "둘째 줄"])
+    }
+
+    /// HELLO in block letters, 80 points high.
+    private func hello(at corner: CGPoint) -> PKDrawing {
+        let letters: [[(CGFloat, CGFloat)]] = [
+            [(0, 0), (0, 80)], [(45, 0), (45, 80)], [(0, 40), (45, 40)],
+            [(115, 0), (75, 0), (75, 80), (115, 80)], [(75, 40), (110, 40)],
+            [(145, 0), (145, 80), (185, 80)], [(210, 0), (210, 80), (250, 80)],
+            [(280, 10), (295, 0), (310, 0), (325, 10), (325, 70), (310, 80), (295, 80), (280, 70), (280, 10)]
+        ]
+        let pen = PKInkingTool(.pen, color: .black, width: 6)
+        return PKDrawing(strokes: letters.map { letter in
+            CleanShape(points: letter.map { CGPoint(x: corner.x + $0.0, y: corner.y + $0.1) }).stroke(with: pen)
+        })
     }
 
     /// One stroke inside the converted area and one outside it.
