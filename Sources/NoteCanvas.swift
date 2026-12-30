@@ -557,7 +557,10 @@ struct NoteCanvas: UIViewRepresentable {
                 item("캡처 공유") { [weak self] _ in self?.shareCapture() }
             ]
             if picked?.strokes.isEmpty == true { return UIMenu(children: captures) }
-            return UIMenu(children: [item("텍스트로 변환") { [weak self] in self?.parent.onConvert($0) }] + captures + [
+            // Short enough to show everything at once.
+            return UIMenu(children: [
+                item("변환") { [weak self] in self?.parent.onConvert($0) },
+                UIMenu(title: "캡처", children: captures),
                 item("잘라내기") { copy($0); remove() },
                 item("복사") { copy($0) },
                 item("복제") { [weak self] ink in

@@ -24,7 +24,7 @@ struct ToolSettings: Codable, Equatable {
             case .eraser: "eraser"
             case .lasso: "lasso"
             case .text: "character.cursor.ibeam"
-            case .select: "selection.pin.in.out"
+            case .select: "text.viewfinder"
             }
         }
 

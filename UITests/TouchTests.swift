@@ -246,7 +246,7 @@ final class TouchTests: XCTestCase {
         shoot("l0 shapes")
         point(700, 500).tap()
         XCTAssertTrue(app.buttons["사각형"].firstMatch.waitForNonExistence(timeout: 5))
-        let convert = app.descendants(matching: .any)["텍스트로 변환"].firstMatch
+        let convert = app.descendants(matching: .any)["변환"].firstMatch
         point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
         XCTAssertTrue(convert.waitForExistence(timeout: 5))
         shoot("l1 picked")
@@ -269,6 +269,8 @@ final class TouchTests: XCTestCase {
         sleep(1)
         XCTAssertTrue(UIPasteboard.general.hasImages)
         point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
+        XCTAssertTrue(convert.waitForExistence(timeout: 5))
+        app.descendants(matching: .any)["캡처"].firstMatch.tap()
         let share = app.descendants(matching: .any)["캡처 공유"].firstMatch
         XCTAssertTrue(share.waitForExistence(timeout: 5))
         share.tap()
