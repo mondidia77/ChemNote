@@ -624,7 +624,7 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 5))
         let corner = page.coordinate(withNormalizedOffset: .zero)
-        for (index, name) in ["볼펜", "만년필", "연필", "펜"].enumerated() {
+        for (index, name) in ["볼펜", "만년필", "연필", "펜", "볼펜"].enumerated() {
             pen.tap()
             let kind = app.buttons.matching(NSPredicate(format: "label == %@", name))
             XCTAssertTrue(app.buttons["볼펜"].firstMatch.waitForExistence(timeout: 5))
