@@ -369,6 +369,26 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(clean.points.count, 5)
         XCTAssertEqual(clean.points[0].y, clean.points[1].y)
 
+        // However uneven it was drawn, in both directions. Only four corners may keep different sides.
+        func sideLengths(_ corners: [(CGFloat, CGFloat)]) throws -> [CGFloat] {
+            let places = corners.map { CGPoint(x: $0.0, y: $0.1) }
+            let points = try XCTUnwrap(cleanShape(rough(places + [places[0]], tremble: 1))).points
+            return zip(points, points.dropFirst()).map { hypot($0.x - $1.x, $0.y - $1.y) }
+        }
+        let uneven: [[(CGFloat, CGFloat)]] = [
+            [(100, 100), (100, 300), (400, 300)],
+            [(200, 100), (380, 180), (330, 300), (120, 300), (90, 200)],
+            [(100, 200), (180, 100), (340, 100), (420, 200), (340, 300), (180, 300)]
+        ]
+        for corners in uneven {
+            for lengths in [try sideLengths(corners), try sideLengths(corners.reversed())] {
+                XCTAssertEqual(lengths.count, corners.count)
+                XCTAssertEqual(try XCTUnwrap(lengths.min()), try XCTUnwrap(lengths.max()), accuracy: 0.01)
+            }
+        }
+        let oblong = try sideLengths([(100, 100), (400, 103), (398, 200), (102, 202)])
+        XCTAssertEqual(oblong[0] / oblong[1], 3, accuracy: 0.2)
+
         let line = try XCTUnwrap(cleanShape(rough([CGPoint(x: 100, y: 100), CGPoint(x: 400, y: 110)])))
         XCTAssertEqual(line.points.count, 2)
         XCTAssertEqual(line.points[0].y, line.points[1].y, accuracy: 0.01)

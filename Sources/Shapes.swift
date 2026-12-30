@@ -164,12 +164,14 @@ private func closedShape(_ points: [CGPoint], box: CGRect, size: CGFloat) -> Cle
     return CleanShape(points: corners + [corners[0]])
 }
 
-/// A ring with equal sides, such as benzene, upright when it nearly was.
+/// The ring with equal sides, such as benzene, upright when it nearly was. Nil for four corners, and when a corner points inward.
 private func regular(_ ring: [CGPoint]) -> [CGPoint]? {
     let count = CGFloat(ring.count)
-    let sides = ring.indices.map { distance(ring[$0], ring[($0 + 1) % ring.count]) }
-    guard ring.count != 4, let shortest = sides.min(), let longest = sides.max(),
-          shortest > (ring.count == 3 ? 0.8 : 0.5) * longest else { return nil }
+    let turnsRight = ring.indices.map { index -> Bool in
+        let (a, b, c) = (ring[index], ring[(index + 1) % ring.count], ring[(index + 2) % ring.count])
+        return (b.x - a.x) * (c.y - b.y) > (b.y - a.y) * (c.x - b.x)
+    }
+    guard ring.count != 4, Set(turnsRight).count == 1 else { return nil }
     let center = CGPoint(x: ring.reduce(0) { $0 + $1.x } / count, y: ring.reduce(0) { $0 + $1.y } / count)
     let radius = ring.reduce(0) { $0 + distance($1, center) } / count
     // Multiplied by the number of corners, the directions of all corners are the same.
