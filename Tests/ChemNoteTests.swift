@@ -417,8 +417,16 @@ final class ChemNoteTests: XCTestCase {
 
     func testHandsWritingToAnotherAppAndCleansTheAnswer() throws {
         let png = sampleNote().drawing.png(of: CGRect(x: 0, y: 0, width: 100, height: 50))
-        let image = try XCTUnwrap(UIImage(data: Handoff(png: png, area: .zero).image))
-        XCTAssertEqual(image.size, CGSize(width: 1600, height: 1060))
+        for isStructure in [false, true] {
+            let image = try XCTUnwrap(UIImage(data: Handoff(png: png, area: .zero, isStructure: isStructure).image))
+            XCTAssertEqual(image.size.width, 1600)
+            // The instructions are above the handwriting, which is 800 high.
+            XCTAssertGreaterThan(image.size.height, 800 + 150)
+            let shot = XCTAttachment(image: image)
+            shot.name = "h0 handed over \(isStructure ? "structure" : "text")"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
         XCTAssertEqual(Handoff.clean("```text\n물은 H₂O\n2H₂ + O₂\n```\n"), "물은 H₂O\n2H₂ + O₂")
     }
 
