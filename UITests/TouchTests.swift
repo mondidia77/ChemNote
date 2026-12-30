@@ -320,6 +320,33 @@ final class TouchTests: XCTestCase {
         shoot("h3 answer")
         XCTAssertTrue(app.descendants(matching: .any)
             .matching(NSPredicate(format: "value == %@", "H₂O 물")).firstMatch.exists)
+
+        // A structure is compared and corrected before it is put on the page.
+        point(1000, 100).tap()
+        sleep(1)
+        point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
+        XCTAssertTrue(convert.waitForExistence(timeout: 5))
+        convert.tap()
+        let kind = app.descendants(matching: .any)["구조식"].firstMatch
+        XCTAssertTrue(kind.waitForExistence(timeout: 5))
+        kind.tap()
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        UIPasteboard.general.string = "```\nCN(C)(C)Cc1ccccc1\n```"
+        paste.tap()
+        XCTAssertTrue(app.staticTexts["구조식 확인"].waitForExistence(timeout: 10))
+        let warning = app.staticTexts["N 원자의 결합이 4개로 너무 많습니다."].firstMatch
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        shoot("s1 too many bonds")
+        app.buttons["원자 2, N"].firstMatch.tap()
+        let charge = app.buttons["전하 +1"].firstMatch
+        XCTAssertTrue(charge.waitForExistence(timeout: 5))
+        shoot("s2 menu of an atom")
+        charge.tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+        shoot("s3 corrected")
+        app.buttons["노트에 넣기"].tap()
+        XCTAssertTrue(app.staticTexts["구조식 확인"].waitForNonExistence(timeout: 5))
+        shoot("s4 on the page")
     }
 
     func testShapesTapesAndSearch() throws {

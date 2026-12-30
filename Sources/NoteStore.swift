@@ -1,6 +1,42 @@
 import SwiftUI
 import PencilKit
 
+/// A molecule as it is drawn, with the places of its atoms measured in bonds.
+struct Structure: Codable, Equatable {
+    struct Atom: Codable, Equatable {
+        var x, y: CGFloat
+        var label: String
+        var charge, hydrogens, bonds: Int
+        var hasTooManyBonds: Bool
+    }
+
+    struct Bond: Codable, Equatable {
+        var from, to, order: Int
+        /// On which side the second line of a double bond is, 0 outside of rings.
+        var side: CGFloat
+        /// 1 towards the reader, -1 away, starting at `from`.
+        var wedge: Int
+    }
+
+    var atoms: [Atom]
+    var bonds: [Bond]
+    var smiles: String
+    /// Keeps everything that the chemistry library needs to change it.
+    var molfile: String
+
+    /// Where the atoms are in a drawing with letters of this size.
+    func points(fontSize: CGFloat) -> [CGPoint] {
+        let (left, top) = (atoms.map(\.x).min() ?? 0, atoms.map(\.y).min() ?? 0)
+        return atoms.map { CGPoint(x: (($0.x - left) * 2 + 2) * fontSize, y: (($0.y - top) * 2 + 0.8) * fontSize) }
+    }
+
+    func size(fontSize: CGFloat) -> CGSize {
+        let points = self.points(fontSize: fontSize)
+        return CGSize(
+            width: (points.map(\.x).max() ?? 0) + 2 * fontSize, height: (points.map(\.y).max() ?? 0) + 0.8 * fontSize)
+    }
+}
+
 /// The result of one conversion, one line of text per handwritten line.
 struct Formula: Codable, Equatable, Identifiable {
     var id = UUID()
@@ -20,6 +56,8 @@ struct Formula: Codable, Equatable, Identifiable {
     var wrapWidth: CGFloat?
     /// Converted as a sentence, so there is no formula to check.
     var isSentence: Bool?
+    /// Drawn instead of the text, which is its SMILES.
+    var structure: Structure?
 
     /// A typed text that was left empty, which nobody could see or find.
     var isBlankTyping: Bool { ink != nil && area == nil && text.allSatisfy(\.isWhitespace) }
@@ -32,6 +70,7 @@ struct Formula: Codable, Equatable, Identifiable {
     var layout: (frame: CGRect, fontSize: CGFloat)? {
         guard ink != nil, let area = area ?? origin.map({ CGRect(origin: $0, size: .zero) }) else { return nil }
         func measure(_ size: CGFloat) -> CGSize {
+            if let structure { return structure.size(fontSize: size) }
             let string = (text.isEmpty ? " " : text) as NSString
             let bounds = wrapWidth.map {
                 string.boundingRect(
@@ -65,7 +104,7 @@ struct Formula: Codable, Equatable, Identifiable {
         guard let layout else { return nil }
         return Formula(
             text: text, ink: PKDrawing(), origin: layout.frame.origin, fontSize: layout.fontSize, fontName: fontName,
-            wrapWidth: wrapWidth)
+            wrapWidth: wrapWidth, structure: structure)
     }
 
     mutating func moveText(by distance: CGSize, on page: CGSize) {

@@ -73,6 +73,11 @@ final class PageCanvas: PKCanvasView {
     }
 }
 
+/// What selected handwriting is turned into.
+enum Conversion {
+    case formula, sentence, structure
+}
+
 /// What the menu of a tapped text can ask the editor to do.
 enum TextAction {
     case restoreInk, pickFont, copy, delete
@@ -97,8 +102,7 @@ struct NoteCanvas: UIViewRepresentable {
     let fingerDraws: Bool
     let ref: CanvasRef
     let onAction: (TextAction, Formula) -> Void
-    /// Gets the handwriting and whether it is a formula instead of words.
-    let onConvert: (PKDrawing, Bool) -> Void
+    let onConvert: (PKDrawing, Conversion) -> Void
     let capture: (CGRect) -> UIImage
 
     func makeUIView(context: Context) -> PageCanvas {
@@ -145,7 +149,7 @@ struct NoteCanvas: UIViewRepresentable {
         var shownTools: ToolSettings?
         private var background: PageBackground?
         private var shownPages: (size: CGSize, paper: Paper, order: [Int]?)?
-        private var labels: [UUID: UILabel] = [:]
+        private var labels: [UUID: TextLabel] = [:]
         private let layer: TextLayer
         private let outline = SelectionOutline()
         private let tap = UITapGestureRecognizer()
@@ -464,6 +468,9 @@ struct NoteCanvas: UIViewRepresentable {
             func item(_ title: String, _ action: TextAction, _ attributes: UIMenuElement.Attributes = []) -> UIAction {
                 UIAction(title: title, attributes: attributes) { [weak self] _ in self?.parent.onAction(action, formula) }
             }
+            if formula.structure != nil {
+                return UIMenu(children: [item("SMILES 복사", .copy), item("삭제", .delete, .destructive)])
+            }
             let isTyped = formula.area == nil
             return UIMenu(children: [UIAction(title: "수정") { [weak self] _ in self?.edit(formula.id) }]
                 + (isTyped ? [] : [item("필기로 되돌리기", .restoreInk)])
@@ -518,7 +525,8 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         private func edit(_ id: UUID) {
-            guard editing == nil, let index = parent.formulas.firstIndex(where: { $0.id == id }) else { return }
+            guard editing == nil, let index = parent.formulas.firstIndex(where: { $0.id == id }),
+                  parent.formulas[index].structure == nil else { return }
             let before = parent.formulas[index]
             // Fixes the place and size, which otherwise follow the length of the text.
             parent.formulas[index].scaleText(by: 1)
@@ -1078,8 +1086,9 @@ struct NoteCanvas: UIViewRepresentable {
             ]
             if !hasPicked { return UIMenu(children: captures) }
             let convert = UIMenu(title: "변환", children: [
-                item("화학식") { [weak self] in self?.parent.onConvert($0, true) },
-                item("문장·단어") { [weak self] in self?.parent.onConvert($0, false) }
+                item("화학식") { [weak self] in self?.parent.onConvert($0, .formula) },
+                item("구조식") { [weak self] in self?.parent.onConvert($0, .structure) },
+                item("문장·단어") { [weak self] in self?.parent.onConvert($0, .sentence) }
             ])
             // Short enough to show everything at once.
             let others: [UIMenuElement] = [
@@ -1266,13 +1275,14 @@ struct NoteCanvas: UIViewRepresentable {
             outline.removeFromSuperview()
             for formula in formulas {
                 guard let layout = formula.layout else { continue }
-                let label = labels[formula.id] ?? UILabel()
+                let label = labels[formula.id] ?? TextLabel()
                 if label.superview == nil {
                     label.numberOfLines = 0
                     label.textColor = .black
                     layer.addSubview(label)
                     labels[formula.id] = label
                 }
+                label.structure = formula.structure
                 label.text = formula.text
                 label.font = formula.font(size: layout.fontSize)
                 label.frame = layout.frame
@@ -1338,6 +1348,16 @@ final class TapeView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+}
+
+/// A text on the page, or the structure that is drawn in its place.
+final class TextLabel: UILabel {
+    var structure: Structure?
+
+    override func drawText(in rect: CGRect) {
+        guard let structure else { return super.drawText(in: rect) }
+        structure.draw(in: bounds, fontSize: font.pointSize)
+    }
 }
 
 /// The area inside a lasso, or the box between the ends of the drag.

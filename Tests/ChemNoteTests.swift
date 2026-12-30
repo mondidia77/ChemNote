@@ -35,6 +35,58 @@ final class ChemNoteTests: XCTestCase {
         }
     }
 
+    func testReadsChecksAndChangesStructures() throws {
+        // The structures that were drawn by hand for the accuracy check, as they were read.
+        for (smiles, atoms) in [
+            ("OC1=CC=CC=C1", 7), ("CN1C(=O)N(C)C2=C(C1=O)N(C)C=N2", 14), ("CN(C)CC1=CC=CC=C1", 10),
+            ("ClC1=CC(CN)=CC=C1", 9), ("OC1=C(O)C=CC(CCN)=C1", 11)
+        ] {
+            let structure = try XCTUnwrap(Chemistry.read(smiles), smiles)
+            XCTAssertEqual(structure.atoms.count, atoms)
+            XCTAssertEqual(structure.warnings, [])
+            let size = structure.size(fontSize: 32)
+            let shot = XCTAttachment(image: UIGraphicsImageRenderer(size: size).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                structure.draw(in: CGRect(origin: .zero, size: size), fontSize: 32)
+            })
+            shot.name = "s0 \(atoms) atoms"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        XCTAssertEqual(Chemistry.read("[NH4+]")?.warnings, [])
+        XCTAssertEqual(Chemistry.read("CC(C)(C)(C)C")?.warnings, ["C 원자의 결합이 5개로 너무 많습니다."])
+        for wrong in ["", "garbage(", "C1CC", "*c1ccccc1"] { XCTAssertNil(Chemistry.read(wrong), wrong) }
+
+        let phenol = try XCTUnwrap(Chemistry.read("Oc1ccccc1"))
+        XCTAssertEqual(Chemistry.change(phenol, "element", 0, "N")?.atoms[0].hydrogens, 2)
+        XCTAssertEqual(Chemistry.change(phenol, "charge", 0, -1)?.atoms[0].charge, -1)
+        XCTAssertEqual(Chemistry.change(phenol, "attach", 4)?.atoms.count, 8)
+        XCTAssertEqual(Chemistry.change(phenol, "removeAtom", 0)?.atoms.count, 6)
+        XCTAssertEqual(Chemistry.change(phenol, "removeBond", 0)?.bonds.count, 6)
+        XCTAssertEqual(Chemistry.change(phenol, "connect", 0, 3)?.bonds.count, 8)
+        XCTAssertEqual(Chemistry.change(phenol, "order", 0, 2)?.warnings.count, 1)
+        XCTAssertNil(Chemistry.change(try XCTUnwrap(Chemistry.read("O")), "removeAtom", 0))
+
+        // Kept with the note, resized like a text, and not found as words.
+        var formula = Formula(text: phenol.smiles, ink: PKDrawing(), origin: CGPoint(x: 50, y: 50), fontSize: 20)
+        formula.structure = phenol
+        let note = Note(formulas: [try JSONDecoder().decode(Formula.self, from: JSONEncoder().encode(formula))])
+        XCTAssertEqual(note.formulas[0].structure, phenol)
+        XCTAssertEqual(formula.copy?.structure, phenol)
+        XCTAssertEqual(try note.find("cc"), [])
+        let before = try XCTUnwrap(formula.layout).frame
+        formula.scaleText(by: 2)
+        XCTAssertEqual(try XCTUnwrap(formula.layout).frame.width, before.width * 2, accuracy: 0.1)
+    }
+
+    func testReadsStructureAnswers() throws {
+        let answer = #"{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"smiles\":\"CO\",\"uncertain\":[\"O\"]}"}]}"#
+        let reading: StructureReading = try parseAnswer(Data(answer.utf8), from: .claude)
+        XCTAssertEqual(reading.smiles, "CO")
+        XCTAssertEqual(reading.uncertain, ["O"])
+    }
+
     func testReportsRefusalsAndServerErrors() {
         XCTAssertThrowsError(try parseLines(Data(#"{"stop_reason":"refusal","content":[]}"#.utf8), from: .claude))
         XCTAssertEqual(serverMessage(Data(#"{"error":{"message":"bad key"}}"#.utf8)), "bad key")

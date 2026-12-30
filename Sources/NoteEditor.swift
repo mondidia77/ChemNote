@@ -15,6 +15,9 @@ struct NoteEditor: View {
     @State private var busy = false
     @AppStorage("viaApp") private var viaApp = false
     @State private var handoff: Handoff?
+    /// A structure from another app, shown once the sheet it came from is gone.
+    @State private var handedBack: (handoff: Handoff, smiles: String)?
+    @State private var draft: StructureDraft?
     @State private var showingSettings = false
     @State private var showingPages = false
     @State private var error: String?
@@ -81,7 +84,7 @@ struct NoteEditor: View {
             pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
             marks: found, currentMark: currentFound, isReadingPDF: $isReadingPDF, onFailure: { error = $0 },
-            tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, isFormula: $1) }, capture: note.capture
+            tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, to: $1) }, capture: note.capture
         )
         .background(Color(.systemGray5))
     }
@@ -144,8 +147,18 @@ struct NoteEditor: View {
         .sheet(isPresented: $showingPages) {
             PagesView(note: note, onArrange: { order in updatePage { $0.arrangePages(order) } }, onOpen: showPage)
         }
-        .sheet(item: $handoff) { handoff in
-            HandoffView(handoff: handoff) { note.formulas.append(Formula(text: $0, area: handoff.area, strokes: handoff.strokes)) }
+        .sheet(item: $handoff, onDismiss: {
+            guard let (handoff, smiles) = handedBack else { return }
+            handedBack = nil
+            check(StructureReading(smiles: smiles, uncertain: []), png: handoff.handwriting, area: handoff.area)
+        }) { handoff in
+            HandoffView(handoff: handoff) {
+                if handoff.isStructure { return handedBack = (handoff, $0) }
+                note.formulas.append(Formula(text: $0, area: handoff.area, strokes: handoff.strokes))
+            }
+        }
+        .fullScreenCover(item: $draft) { draft in
+            StructureView(draft: draft) { insert($0, below: draft.area) }
         }
         .onChange(of: tools) { old, new in
             if new.kind == .read { selected = nil }
@@ -241,7 +254,9 @@ struct NoteEditor: View {
     private func styleMenu(for formula: Formula) -> some View {
         let text = binding(for: formula)
         return Menu("글꼴과 크기", systemImage: "textformat") {
-            Button("글꼴 선택") { pickingFont = formula }
+            if formula.structure == nil {
+                Button("글꼴 선택") { pickingFont = formula }
+            }
             if formula.fontName != nil {
                 Button("기본 글꼴로") { text.wrappedValue.fontName = nil }
             }
@@ -304,9 +319,9 @@ struct NoteEditor: View {
         DispatchQueue.main.async { canvas.undoManager?.removeAllActions() }
     }
 
-    private func convert(_ ink: PKDrawing, isFormula: Bool) {
+    private func convert(_ ink: PKDrawing, to kind: Conversion) {
         guard !busy else { return }
-        guard isFormula else { return convertOnDevice(ink) }
+        guard kind != .sentence else { return convertOnDevice(ink) }
         guard viaApp || APIKey.load(for: provider) != nil else {
             showingSettings = true
             return
@@ -314,12 +329,45 @@ struct NoteEditor: View {
         // Some white around the writing makes it easier to read.
         let png = ink.png(of: ink.bounds.insetBy(dx: -20, dy: -20))
         if viaApp {
-            var new = Handoff(png: png, area: ink.bounds)
+            var new = Handoff(png: png, area: ink.bounds, isStructure: kind == .structure)
             new.strokes = ink.strokes.map(\.path.creationDate)
             handoff = new
             return
         }
+        guard kind == .formula else {
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    check(try await recognizeStructure(png: png, using: provider), png: png, area: ink.bounds)
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+            return
+        }
         convert(ink) { [provider] in try await recognizeText(png: png, using: provider) }
+    }
+
+    /// Opens what was read for the user to compare. The handwriting stays as it is.
+    private func check(_ reading: StructureReading, png: Data, area: CGRect) {
+        let smiles = reading.smiles.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !smiles.isEmpty, let structure = Chemistry.read(smiles) else {
+            error = (["구조식을 읽지 못했습니다. 필기는 그대로 있습니다."] + reading.uncertain).joined(separator: "\n")
+            return
+        }
+        draft = StructureDraft(handwriting: png, area: area, structure: structure, uncertain: reading.uncertain)
+    }
+
+    private func insert(_ structure: Structure, below area: CGRect) {
+        // As wide as the handwriting.
+        let fontSize = min(max(area.width / structure.size(fontSize: 1).width, 12), 36)
+        let size = structure.size(fontSize: fontSize)
+        let corner = CGPoint(
+            x: max(min(area.minX, note.size.width - size.width), 0), y: max(min(area.maxY + 20, note.size.height - size.height), 0))
+        var formula = Formula(text: structure.smiles, ink: PKDrawing(), origin: corner, fontSize: fontSize)
+        formula.structure = structure
+        note.formulas.append(formula)
     }
 
     private func convertOnDevice(_ ink: PKDrawing) {

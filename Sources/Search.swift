@@ -18,7 +18,7 @@ extension Note {
     func find(_ words: String) throws -> [CGRect] {
         let key = words.searchKey
         guard !key.isEmpty else { return [] }
-        var found = formulas.filter { $0.text.searchKey.contains(key) }.compactMap { $0.layout?.frame ?? $0.area }
+        var found = formulas.filter { $0.structure == nil && $0.text.searchKey.contains(key) }.compactMap { $0.layout?.frame ?? $0.area }
         if pdfSize != nil { found += try PDFPages(url: pdfURL, order: pdfOrder)?.find(words) ?? [] }
         found += try handwriting().filter { $0.guesses.contains { $0.searchKey.contains(key) } }.map(\.frame)
         return found.sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }

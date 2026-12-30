@@ -4,18 +4,28 @@ import SwiftUI
 struct Handoff: Identifiable {
     let id = UUID()
     let area: CGRect
+    let isStructure: Bool
+    let handwriting: Data
     var strokes: [Date]?
     /// The handwriting below the instructions, so that a single picture is enough.
     let image: Data
 
-    init(png: Data, area: CGRect) {
+    init(png: Data, area: CGRect, isStructure: Bool = false) {
         self.area = area
+        self.isStructure = isStructure
+        handwriting = png
         let ink = UIImage(data: png) ?? UIImage()
-        let text = """
+        let structure = """
+        선 아래의 손으로 그린 구조식을 SMILES로 옮겨 주세요. 꼭짓점과 선의 끝은 탄소입니다.
+        틀린 곳도 고치지 말고, 설명 없이 SMILES만 코드 블록 하나로 답해 주세요.
+        읽을 수 없으면 추측하지 말고 빈 코드 블록으로 답해 주세요.
+        """
+        let words = """
         선 아래의 손글씨를 쓴 그대로 텍스트로 옮겨 주세요. 한국어, 영어, 화학식이 있을 수 있습니다.
         틀린 곳도 고치지 말고, 설명 없이 결과만 코드 블록 하나로 답해 주세요.
         LaTeX 대신 유니코드 첨자를 쓰세요. 예: H₂SO₄, Fe³⁺, 2H₂ + O₂ → 2H₂O
-        """ as NSString
+        """
+        let text = (isStructure ? structure : words) as NSString
         let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 34), .foregroundColor: UIColor.black]
         let page = CGSize(width: max(ink.size.width, 1600), height: ink.size.height + 260)
         let format = UIGraphicsImageRendererFormat()
