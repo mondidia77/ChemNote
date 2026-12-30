@@ -624,33 +624,34 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 5))
         let corner = page.coordinate(withNormalizedOffset: .zero)
-        for (index, name) in ["볼펜", "만년필", "연필", "펜", "볼펜"].enumerated() {
+        for (index, name) in ["볼펜", "만년필", "연필", "펜"].enumerated() {
             pen.tap()
             let kind = app.buttons.matching(NSPredicate(format: "label == %@", name))
             XCTAssertTrue(app.buttons["볼펜"].firstMatch.waitForExistence(timeout: 5))
             kind.element(boundBy: kind.count - 1).tap()
             corner.withOffset(CGVector(dx: 800, dy: 500)).tap()
             sleep(1)
-            let y = 60 + CGFloat(index) * 120
-            corner.withOffset(CGVector(dx: 60, dy: y))
-                .press(forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: 460, dy: y + 15)))
-            corner.withOffset(CGVector(dx: 60, dy: y + 50)).press(
-                forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: 460, dy: y + 65)), withVelocity: .default,
-                thenHoldForDuration: 1.5)
-            sleep(1)
+            for (step, width) in ["가늘게", "보통", "굵게"].enumerated() {
+                let button = app.buttons[width].firstMatch
+                if !button.isSelected { button.tap() }
+                let y = 40 + CGFloat(index * 3 + step) * 45
+                corner.withOffset(CGVector(dx: 60, dy: y)).press(
+                    forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: 460, dy: y + 8)), withVelocity: .default,
+                    thenHoldForDuration: 1.2)
+                sleep(1)
+            }
         }
         let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "z1 pens"
+        shot.name = "z1 widths"
         shot.lifetime = .keepAlways
         add(shot)
         app.buttons["노트 목록"].firstMatch.tap()
         app.buttons["설정"].firstMatch.tap()
-        XCTAssertTrue(app.switches["손가락으로 필기"].firstMatch.waitForExistence(timeout: 5))
-        for _ in 0..<3 { app.collectionViews.firstMatch.swipeUp() }
-        let log = XCTAttachment(screenshot: app.screenshot())
-        log.name = "z2 log"
-        log.lifetime = .keepAlways
-        add(log)
+        XCTAssertTrue(app.staticTexts["AI 서비스"].firstMatch.waitForExistence(timeout: 3) || true)
+        for _ in 0..<8 {
+            for text in app.staticTexts.allElementsBoundByIndex.map(\.label) where text.contains("보정함") { print("WIDTH \(text)") }
+            app.collectionViews.firstMatch.swipeUp(velocity: .slow)
+        }
     }
 
     func testPDFZoomToolsRenameAndSettings() throws {

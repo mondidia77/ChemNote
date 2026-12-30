@@ -268,10 +268,10 @@ enum ShapeLog {
         lines.insert(
             "감지 \(noticed ? "O" : "X") · 멈춤 \(String(format: "%.2f", rest))초 · 크기 \(Int(hypot(box.width, box.height)))"
                 + " · 휨 \(Int(bend(points) * 100))% · \(result)", at: 0)
-        lines = Array(lines.prefix(8))
+        lines = Array(lines.prefix(40))
     }
 
-    static func add(_ line: String) { lines = Array(([line] + lines).prefix(8)) }
+    static func add(_ line: String) { lines = Array(([line] + lines).prefix(40)) }
 }
 
 // MARK: Noticing the hold
