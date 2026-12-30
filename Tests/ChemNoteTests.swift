@@ -496,7 +496,7 @@ final class ChemNoteTests: XCTestCase {
                 ink: PKInk(.pen, color: .black),
                 path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSinceNow: -0.3 - rest))))
             coordinator.canvasViewDrawingDidChange(canvas)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            RunLoop.main.run(until: Date().addingTimeInterval(1.2))
         }
         func drops() -> [CGFloat] {
             canvas.drawing.strokes.map { abs(($0.path.last?.location.y ?? 0) - ($0.path.first?.location.y ?? 0)) }
@@ -505,10 +505,13 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(drops().map { $0 > 5 }, [true])
         draw(rest: 0.8)
         XCTAssertEqual(drops().map { $0 > 5 }, [true, false])
-        // Noticed while drawing, but PencilKit added the rough stroke all the same.
+        // Noticed while drawing.
         draw(rest: 0.8, noticed: true)
         XCTAssertEqual(drops().map { $0 > 5 }, [true, false, false])
         XCTAssertEqual(store.notes.first { $0.id == id }?.drawing.strokes.count, 3)
+        XCTAssertEqual(ShapeLog.lines.prefix(3).map { $0.hasSuffix("보정함") }, [true, true, false])
+        canvas.undoManager?.undo()
+        XCTAssertEqual(drops().map { $0 > 5 }, [true, false, true])
     }
 
     func testShowsWhereTheEraserIs() throws {

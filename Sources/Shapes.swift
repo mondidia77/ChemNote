@@ -235,6 +235,29 @@ private func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
     return Array(start.dropLast()) + simplify(Array(points[far...]), tolerance: tolerance)
 }
 
+/// How far the drawing leaves the straight line between its ends, compared with its size.
+private func bend(_ points: [CGPoint]) -> CGFloat {
+    guard let first = points.first, let last = points.last else { return 0 }
+    let box = bounds(points)
+    return (points.map { distance($0, from: first, to: last) }.max() ?? 0) / max(hypot(box.width, box.height), 1)
+}
+
+/// What happened to the last strokes, shown in the settings. Only kept until the app is closed.
+@MainActor
+enum ShapeLog {
+    private(set) static var lines: [String] = []
+
+    static func add(_ points: [CGPoint], noticed: Bool, rest: TimeInterval, result: String) {
+        let box = bounds(points)
+        lines.insert(
+            "감지 \(noticed ? "O" : "X") · 멈춤 \(String(format: "%.2f", rest))초 · 크기 \(Int(hypot(box.width, box.height)))"
+                + " · 휨 \(Int(bend(points) * 100))% · \(result)", at: 0)
+        lines = Array(lines.prefix(8))
+    }
+
+    static func add(_ line: String) { lines = Array(([line] + lines).prefix(8)) }
+}
+
 // MARK: Noticing the hold
 
 /// How long the tip stayed within `radius` of where the stroke ends, before it was lifted.
@@ -246,7 +269,7 @@ func restTime(of stroke: PKStroke, until lifted: Date, radius: CGFloat) -> TimeI
 
 /// Watches a stroke without taking part in it, and reports it when the tip rests before it is lifted.
 final class HoldRecognizer: UIGestureRecognizer {
-    /// Gets the stroke so far, in the coordinates of `space`. Returns whether that ended the stroke.
+    /// Gets the stroke so far, in the coordinates of `space`. Returns whether that was enough, so that the rest does not matter.
     var onHold: ([CGPoint]) -> Bool = { _ in false }
     /// Gets the place of the tip in the same coordinates, or nil once it is gone.
     var onMove: (CGPoint?) -> Void = { _ in }
@@ -255,6 +278,7 @@ final class HoldRecognizer: UIGestureRecognizer {
     private var down: Set<UITouch> = []
     /// The one that draws.
     private var tip: UITouch?
+    private var isDone = false
     private var points: [CGPoint] = []
     private var rest = CGPoint.zero
     private var timer: Timer?
@@ -277,8 +301,10 @@ final class HoldRecognizer: UIGestureRecognizer {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let tip, touches.contains(tip) else { return }
-        points.append(tip.location(in: space))
-        onMove(points.last)
+        let place = tip.location(in: space)
+        onMove(place)
+        guard !isDone else { return }
+        points.append(place)
         let location = tip.location(in: nil)
         // A resting hand still trembles.
         guard hypot(location.x - rest.x, location.y - rest.y) > 6 else { return }
@@ -287,7 +313,7 @@ final class HoldRecognizer: UIGestureRecognizer {
         let timer = Timer(timeInterval: 0.6, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.onHold(self.points) { self.stop() }
+                self.isDone = self.onHold(self.points)
             }
         }
         // The default mode stands still while a scroll view, such as the canvas, follows a touch.
@@ -308,9 +334,11 @@ final class HoldRecognizer: UIGestureRecognizer {
     private func stop() {
         timer?.invalidate()
         timer = nil
-        if tip != nil { onMove(nil) }
-        tip = nil
         points = []
+        isDone = false
+        guard tip != nil else { return }
+        tip = nil
+        onMove(nil)
     }
 
     override func reset() {

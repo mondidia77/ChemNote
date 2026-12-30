@@ -174,8 +174,10 @@ struct NoteCanvas: UIViewRepresentable {
         private var resizesPicked = false
         /// Turns a drawing that ends with a pause into a clean shape.
         private let hold = HoldRecognizer()
-        /// The stroke being drawn: how many were there before it, when it ended, and whether its shape is there already.
-        private var drawn: (count: Int, ended: Date?, isStraight: Bool)?
+        /// The stroke being drawn: when it began, the strokes from before it, its shape if a hold was noticed, and when it ended.
+        private var drawn: (began: Date, before: Set<Date>, shape: CleanShape?, lifted: Date?)?
+        /// The shape that will replace the stroke once it is finished.
+        private let shapePreview = CAShapeLayer()
         /// Shows where the eraser is, also while the Pencil only hovers.
         private let eraserMark = CAShapeLayer()
         private let hover = UIHoverGestureRecognizer()
@@ -271,7 +273,15 @@ struct NoteCanvas: UIViewRepresentable {
             hold.space = layer
             hold.delaysTouchesEnded = false
             hold.onHold = { [weak self] in self?.straighten($0) ?? false }
-            hold.onMove = { [weak self] in self?.showEraser(at: $0) }
+            hold.onMove = { [weak self] in
+                self?.showEraser(at: $0)
+                if $0 == nil { self?.strokeLifted() }
+            }
+            shapePreview.fillColor = nil
+            shapePreview.lineCap = .round
+            shapePreview.lineJoin = .round
+            shapePreview.zPosition = 1
+            layer.layer.addSublayer(shapePreview)
             // Otherwise a palm that lands first keeps the Pencil's touches away from it.
             hold.requiresExclusiveTouchType = false
             canvas.addGestureRecognizer(hold)
@@ -496,39 +506,68 @@ struct NoteCanvas: UIViewRepresentable {
                 editing == nil && !isTyping && !isPicking
         }
 
-        /// Replaces the stroke that is being drawn when it looks like a shape, and returns whether it did.
+        /// Shows the shape that the stroke being drawn looks like, and returns whether there is one.
+        /// The canvas is left alone until the tip is lifted: with the Pencil it can undo changes made during a stroke.
         private func straighten(_ points: [CGPoint]) -> Bool {
             guard let canvas = layer.superview as? PKCanvasView, let tool = parent.tools.tool as? PKInkingTool,
                   let shape = cleanShape(points) else { return false }
-            let before = canvas.drawing
-            drawn = nil
-            // Drops the unfinished stroke.
-            canvas.drawingGestureRecognizer.isEnabled = false
-            canvas.drawingGestureRecognizer.isEnabled = true
-            change(before.appending(PKDrawing(strokes: [shape.stroke(with: tool)])))
-            // PencilKit may still add the rough stroke when the tip is lifted.
-            drawn = (before.strokes.count + 1, Date(), true)
+            if drawn == nil || drawn?.lifted != nil { strokeBegan(on: canvas) }
+            drawn?.shape = shape
+            let path = CGMutablePath()
+            path.addLines(between: shape.points)
+            shapePreview.path = path
+            shapePreview.strokeColor = tool.color.cgColor
+            shapePreview.lineWidth = tool.width
             return true
         }
 
-        /// Checks a finished stroke again by the times it was recorded with, in case the hold was not noticed while drawing.
-        private func finishStroke(on canvas: PKCanvasView) {
-            guard let drawn, canvas.drawing.strokes.count == drawn.count + 1, let stroke = canvas.drawing.strokes.last,
-                  let tool = parent.tools.tool as? PKInkingTool else { return }
-            self.drawn = nil
-            let lifted = drawn.ended ?? Date()
-            guard lifted.timeIntervalSinceNow > -1 else { return }
-            var strokes = canvas.drawing.strokes
-            strokes.removeLast()
-            if !drawn.isStraight {
-                guard restTime(of: stroke, until: lifted, radius: 8 / canvas.zoomScale) > 0.5,
-                      let shape = cleanShape(stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location }) else { return }
-                strokes.append(shape.stroke(with: tool))
+        private func strokeBegan(on canvas: PKCanvasView) {
+            shapePreview.path = nil
+            drawn = (Date(), Set(canvas.drawing.strokes.map { $0.path.creationDate }), nil, nil)
+        }
+
+        private func strokeLifted() {
+            guard drawn != nil, drawn?.lifted == nil, let began = drawn?.began else { return }
+            drawn?.lifted = Date()
+            // The canvas adds the stroke a little later, and does not always tell when.
+            Task { [weak self] in
+                for delay in [0, 100, 200, 500] {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    guard let self, self.drawn?.began == began else { return }
+                    self.finishStroke()
+                }
+                guard let self, let drawn = self.drawn, drawn.began == began else { return }
+                if drawn.shape != nil { ShapeLog.add("감지 O · 그린 획을 찾지 못함") }
+                self.drawn = nil
+                self.shapePreview.path = nil
             }
-            // Not while the canvas is still reporting the stroke.
-            DispatchQueue.main.async {
-                guard canvas.drawing.strokes.last?.path.creationDate == stroke.path.creationDate else { return }
-                self.change(PKDrawing(strokes: strokes))
+        }
+
+        /// Replaces the finished stroke by its shape when it ended with a hold. That was noticed while
+        /// it was drawn, or shows in the times it was recorded with.
+        private func finishStroke() {
+            guard let canvas = layer.superview as? PKCanvasView, let drawn, let lifted = drawn.lifted else { return }
+            var strokes = canvas.drawing.strokes
+            guard let index = strokes.lastIndex(where: {
+                !drawn.before.contains($0.path.creationDate) && $0.path.creationDate > drawn.began.addingTimeInterval(-60)
+            }), let tool = parent.tools.tool as? PKInkingTool else { return }
+            self.drawn = nil
+            shapePreview.path = nil
+            let points = strokes[index].path.interpolatedPoints(by: .distance(3)).map { $0.location }
+            let rest = restTime(of: strokes[index], until: lifted, radius: 8 / canvas.zoomScale)
+            guard let shape = drawn.shape ?? (rest > 0.5 ? cleanShape(points) : nil) else {
+                ShapeLog.add(points, noticed: false, rest: rest, result: rest > 0.5 ? "모양 없음" : "멈춤 없음")
+                return
+            }
+            let clean = shape.stroke(with: tool)
+            strokes[index] = clean
+            change(PKDrawing(strokes: strokes))
+            Task { [weak canvas] in
+                try? await Task.sleep(for: .milliseconds(500))
+                let isThere = canvas?.drawing.strokes.contains {
+                    abs($0.path.creationDate.timeIntervalSince(clean.path.creationDate)) < 0.001
+                } == true
+                ShapeLog.add(points, noticed: drawn.shape != nil, rest: rest, result: isThere ? "보정함" : "보정이 되돌려짐")
             }
         }
 
@@ -1044,7 +1083,8 @@ struct NoteCanvas: UIViewRepresentable {
             parent.drawing = canvas.drawing
             // Undo, or a conversion, may have taken the picked strokes away.
             if let picked, picked.drawing != canvas.drawing { pick([]) }
-            finishStroke(on: canvas)
+            // Not while the canvas is still reporting the stroke.
+            if drawn?.lifted != nil { DispatchQueue.main.async { self.finishStroke() } }
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -1055,11 +1095,11 @@ struct NoteCanvas: UIViewRepresentable {
             parent.selected = nil
             // Closes the keyboard when a text field had the focus.
             canvas.becomeFirstResponder()
-            drawn = (canvas.drawing.strokes.count, nil, false)
+            strokeBegan(on: canvas)
         }
 
         func canvasViewDidEndUsingTool(_ canvas: PKCanvasView) {
-            drawn?.ended = Date()
+            strokeLifted()
         }
     }
 }

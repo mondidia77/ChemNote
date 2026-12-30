@@ -69,6 +69,15 @@ struct SettingsView: View {
                 } footer: {
                     Text("끄면 Apple Pencil로만 필기하고, 한 손가락으로 화면을 움직입니다.")
                 }
+                if !ShapeLog.lines.isEmpty {
+                    Section {
+                        ForEach(Array(ShapeLog.lines.enumerated()), id: \.offset) { Text($0.element).font(.footnote.monospacedDigit()) }
+                    } header: {
+                        Text("도형 보정 기록")
+                    } footer: {
+                        Text("마지막으로 그린 획들입니다. 위가 최근이고, 앱을 끄면 지워집니다.")
+                    }
+                }
             }
             .navigationTitle("설정")
             .navigationBarTitleDisplayMode(.inline)
