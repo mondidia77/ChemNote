@@ -17,7 +17,7 @@ jobs:
       - name: Test on an iPad simulator
         run: |
           device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPad"))] | last | .udid')
-          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -resultBundlePath build/test.xcresult -only-testing:ChemNoteUITests/TouchTests/testStraightensOnShortAndLongPDFs -only-testing:ChemNoteUITests/TouchTests/testShapesTapesAndSearch
+          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -resultBundlePath build/test.xcresult -only-testing:ChemNoteUITests/TouchTests/testStraightenedStrokesLookLikeTheDrawnOnes
       - name: Export the test screenshots
         if: always()
         run: xcrun xcresulttool export attachments --path build/test.xcresult --output-path build/screenshots
