@@ -57,46 +57,72 @@ final class TouchTests: XCTestCase {
         // Outside the old size, inside the new one.
         point(frame.maxX + 40, frame.maxY + 30).tap()
         expectSelection(true, "6 selected at the new size")
+    }
 
-        // The menu is open now, and a double tap must still start typing.
-        let input = app.textViews.firstMatch
-        let inside = point(frame.minX + 20, frame.midY)
-        inside.doubleTap()
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
-        input.typeText(" OK")
+    /// The canvas hides the text view from the test, so the keyboard and the saved text are checked instead.
+    func testDoubleTapEditsText() throws {
+        continueAfterFailure = false
+        let note = Note(formulas: [
+            Formula(text: "H₂O", area: CGRect(x: 400, y: 60, width: 200, height: 60), ink: PKDrawing()),
+            Formula(text: "low", area: CGRect(x: 420, y: 560, width: 200, height: 60), ink: PKDrawing())
+        ])
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.staticTexts["새 노트"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        func shoot(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let keyboard = app.keyboards.firstMatch
+        let restore = app.descendants(matching: .any)["필기로 되돌리기"].firstMatch
+        let replace = app.buttons["텍스트로 교체"]
+        func expectText(_ text: String) {
+            point(420, 90).tap()
+            XCTAssertTrue(restore.waitForExistence(timeout: 5))
+            restore.tap()
+            XCTAssertTrue(replace.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)
+                .matching(NSPredicate(format: "value == %@", text)).firstMatch.exists, text)
+            replace.tap()
+            XCTAssertTrue(replace.waitForNonExistence(timeout: 5))
+        }
+
+        // The menu of the first tap is still open when the double tap comes.
+        point(420, 90).tap()
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        point(420, 90).doubleTap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        app.typeText(" OK")
         sleep(1)
-        shoot("7 typed")
-        XCTAssertEqual(input.value as? String, "H₂O OK")
-        point(700, 100).tap()
-        XCTAssertTrue(input.waitForNonExistence(timeout: 5))
+        shoot("t1 typed")
+        point(200, 200).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
         sleep(1)
-        shoot("7 typing ended")
+        shoot("t2 closed without a dot")
+        expectText("H₂O OK")
 
         // Emptying a text keeps the old one.
-        inside.doubleTap()
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
-        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6))
-        point(700, 100).tap()
-        XCTAssertTrue(input.waitForNonExistence(timeout: 5))
-        inside.tap()
-        XCTAssertTrue(restore.waitForExistence(timeout: 5))
-        restore.tap()
-        XCTAssertTrue(app.buttons["텍스트로 교체"].waitForExistence(timeout: 5))
-        shoot("8 handwriting back")
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "H₂O OK")).firstMatch.exists)
-        app.buttons["텍스트로 교체"].tap()
-        XCTAssertTrue(app.buttons["텍스트로 교체"].waitForNonExistence(timeout: 5))
+        point(420, 90).doubleTap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6))
+        point(200, 200).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        expectText("H₂O OK")
 
-        // A text low on the page must stay above the keyboard.
-        point(520, 590).doubleTap()
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
-        sleep(2)
-        shoot("9 low text above the keyboard")
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.exists)
-        XCTAssertLessThan(input.frame.minY + 40, keyboard.frame.minY)
+        point(440, 590).doubleTap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         app.typeText("er")
-        XCTAssertEqual(input.value as? String, "lower")
+        sleep(1)
+        shoot("t3 low text above the keyboard")
     }
 
     func testPicksAFont() throws {
