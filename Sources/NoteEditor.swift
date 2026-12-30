@@ -10,14 +10,13 @@ struct NoteEditor: View {
     /// The tool to return to when the Pencil is double-tapped while erasing.
     @State private var toolBeforeEraser = ToolSettings.Kind.pen
     @State private var ref = CanvasRef()
-    @State private var selecting = false
     @State private var selected: UUID?
     @State private var pickingFont: Formula?
-    @State private var box: CGRect?
     @State private var busy = false
     @AppStorage("viaApp") private var viaApp = false
     @State private var handoff: Handoff?
     @State private var showingSettings = false
+    @State private var showingPages = false
     @State private var error: String?
 
     var body: some View {
@@ -26,11 +25,10 @@ struct NoteEditor: View {
             NoteCanvas(
                 drawing: $note.drawing, formulas: $note.formulas, selected: $selected,
                 pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
-                pdf: note.pdfSize == nil ? nil : note.pdfURL,
-                tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform
+                pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
+                tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: convert
             )
             .background(Color(.systemGray5))
-            .overlay { if selecting { selectionLayer } }
             if note.formulas.contains(where: { $0.ink == nil }) { formulaList }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -46,17 +44,10 @@ struct NoteEditor: View {
                 }
                 if busy {
                     ProgressView().accessibilityLabel("변환 중")
-                } else {
-                    Button(selecting ? "취소" : "텍스트 변환") {
-                        if !viaApp, APIKey.load(for: provider) == nil {
-                            showingSettings = true
-                        } else {
-                            selecting.toggle()
-                        }
-                    }
                 }
-                if note.pdfSize == nil {
-                    Menu("페이지", systemImage: "doc.badge.gearshape") {
+                Menu("페이지", systemImage: "doc.badge.gearshape") {
+                    Button("페이지 미리보기", systemImage: "square.grid.2x2") { showingPages = true }
+                    if note.pdfSize == nil {
                         if let count = note.pageCount {
                             Button("페이지 추가", systemImage: "plus") { note.pageCount = count + 1 }
                             Button("빈 마지막 페이지 삭제", systemImage: "minus") { note.pageCount = count - 1 }
@@ -67,6 +58,9 @@ struct NoteEditor: View {
                         }
                     }
                 }
+                ShareLink(item: NotePDF(note: note), preview: SharePreview(note.title)) {
+                    Label("PDF로 내보내기", systemImage: "square.and.arrow.up")
+                }
                 Menu("확대/축소", systemImage: "plus.magnifyingglass") {
                     Button("확대", systemImage: "plus.magnifyingglass") { zoom { $0.zoomScale * 1.5 } }
                     Button("축소", systemImage: "minus.magnifyingglass") { zoom { $0.zoomScale / 1.5 } }
@@ -76,8 +70,11 @@ struct NoteEditor: View {
             }
         }
         .sheet(isPresented: $showingSettings) { SettingsView() }
+        .sheet(isPresented: $showingPages) {
+            PagesView(note: note, onArrange: { order in updatePage { $0.arrangePages(order) } }, onOpen: showPage)
+        }
         .sheet(item: $handoff) { handoff in
-            HandoffView(handoff: handoff) { note.formulas.append(Formula(text: $0, area: handoff.area)) }
+            HandoffView(handoff: handoff) { note.formulas.append(Formula(text: $0, area: handoff.area, strokes: handoff.strokes)) }
         }
         .onChange(of: tools) { old, new in
             if new.kind == .eraser, old.kind != .eraser { toolBeforeEraser = old.kind }
@@ -98,41 +95,6 @@ struct NoteEditor: View {
         .alert("완료하지 못했습니다", isPresented: .isPresent($error), presenting: error) { _ in
             Button("확인") {}
         } message: { Text($0) }
-    }
-
-    private var selectionLayer: some View {
-        ZStack(alignment: .topLeading) {
-            Color.black.opacity(0.08)
-            if let box {
-                Rectangle()
-                    .stroke(.blue, style: StrokeStyle(lineWidth: 2, dash: [6]))
-                    .frame(width: box.width, height: box.height)
-                    .offset(x: box.minX, y: box.minY)
-            } else {
-                Text("변환할 필기를 드래그해서 감싸세요")
-                    .padding(10)
-                    .background(.thinMaterial, in: Capsule())
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 16)
-            }
-        }
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 10)
-                .onChanged { drag in
-                    box = CGRect(
-                        x: min(drag.startLocation.x, drag.location.x),
-                        y: min(drag.startLocation.y, drag.location.y),
-                        width: abs(drag.translation.width),
-                        height: abs(drag.translation.height)
-                    )
-                }
-                .onEnded { _ in
-                    if let box { convert(box) }
-                    box = nil
-                    selecting = false
-                }
-        )
     }
 
     /// The conversions that are not on the page yet. The others have a menu there.
@@ -195,6 +157,13 @@ struct NoteEditor: View {
         )
     }
 
+    private func showPage(_ index: Int) {
+        guard let canvas = ref.view, note.pageFrames.indices.contains(index) else { return }
+        let bottom = max(canvas.contentSize.height - canvas.bounds.height, 0)
+        let top = note.pageFrames[index].minY * canvas.zoomScale
+        canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: min(top, bottom)), animated: false)
+    }
+
     private func zoom(_ scale: (PageCanvas) -> CGFloat) {
         guard let canvas = ref.view else { return }
         canvas.zoom(to: scale(canvas))
@@ -213,18 +182,20 @@ struct NoteEditor: View {
         DispatchQueue.main.async { canvas.undoManager?.removeAllActions() }
     }
 
-    private func convert(_ box: CGRect) {
-        guard let canvas = ref.view else { return }
-        let area = box.offsetBy(dx: canvas.contentOffset.x, dy: canvas.contentOffset.y)
-            .applying(CGAffineTransform(scaleX: 1 / canvas.zoomScale, y: 1 / canvas.zoomScale))
-        guard box.width >= 20, box.height >= 20,
-              note.drawing.strokes.contains(where: { $0.renderBounds.intersects(area) }) else {
-            error = "선택한 영역에 필기가 없습니다."
+    private func convert(_ ink: PKDrawing) {
+        guard !busy else { return }
+        guard viaApp || APIKey.load(for: provider) != nil else {
+            showingSettings = true
             return
         }
-        let png = note.drawing.png(of: area)
+        let area = ink.bounds
+        let strokes = ink.strokes.map(\.path.creationDate)
+        // Some white around the writing makes it easier to read.
+        let png = ink.png(of: area.insetBy(dx: -20, dy: -20))
         if viaApp {
-            handoff = Handoff(png: png, area: area)
+            var new = Handoff(png: png, area: area)
+            new.strokes = strokes
+            handoff = new
             return
         }
         busy = true
@@ -233,9 +204,9 @@ struct NoteEditor: View {
             do {
                 let found = try await recognizeText(png: png, using: provider)
                 if found.isEmpty {
-                    self.error = "글자를 찾지 못했습니다. 더 넓게 감싸거나 또렷하게 써 보세요."
+                    self.error = "글자를 찾지 못했습니다. 또렷하게 써 보세요."
                 } else {
-                    note.formulas.append(Formula(text: found.joined(separator: "\n"), area: area))
+                    note.formulas.append(Formula(text: found.joined(separator: "\n"), area: area, strokes: strokes))
                 }
             } catch {
                 self.error = error.localizedDescription

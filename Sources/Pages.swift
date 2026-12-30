@@ -1,0 +1,148 @@
+import PencilKit
+import SwiftUI
+
+extension Note {
+    /// Draws one page as it looks in the editor, with its corner at the origin of the current context.
+    private func draw(_ frame: CGRect, of pdf: PDFPages?, in context: CGContext, inkScale: CGFloat) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: -frame.minX, y: -frame.minY)
+        context.clip(to: frame)
+        if let pdf {
+            pdf.draw(frame, in: context)
+        } else {
+            (paper ?? .plain).draw(frame, in: context, size: size, pageCount: pageCount ?? 1)
+        }
+        if drawing.strokes.contains(where: { $0.renderBounds.intersects(frame) }) {
+            drawing.ink(in: frame, scale: inkScale).draw(in: frame)
+        }
+        for formula in formulas {
+            guard let layout = formula.layout, layout.frame.intersects(frame) else { continue }
+            (formula.text as NSString).draw(
+                with: layout.frame, options: .usesLineFragmentOrigin,
+                attributes: [.font: formula.font(size: layout.fontSize), .foregroundColor: UIColor.black], context: nil)
+        }
+    }
+
+    private var pdf: PDFPages? { pdfSize == nil ? nil : PDFPages(url: pdfURL, order: pdfOrder) }
+
+    /// A small picture of a page. Of a very long page only the top.
+    func thumbnail(of page: Int) -> UIImage? {
+        let frames = pageFrames
+        guard frames.indices.contains(page) else { return nil }
+        var frame = frames[page]
+        frame.size.height = min(frame.height, Paper.pageHeight)
+        let scale = 400 / frame.width
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 400, height: frame.height * scale)
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            context.cgContext.scaleBy(x: scale, y: scale)
+            draw(frame, of: pdf, in: context.cgContext, inkScale: scale)
+        }
+    }
+
+    /// Writes the note to a temporary file named after its title. Paper, PDF and texts stay sharp, ink becomes a picture.
+    func writePDF() throws -> URL {
+        // File names can have 255 bytes, a Korean letter takes 3.
+        let name = title.components(separatedBy: CharacterSet(charactersIn: "/:\n")).joined(separator: "-").prefix(80)
+        let file = URL.temporaryDirectory.appending(path: "\(name.isEmpty ? "노트" : name).pdf")
+        // As wide as A4.
+        let scale = 595 / notePageSize.width
+        let pdf = self.pdf
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).writePDF(to: file) { context in
+            for frame in pageFrames {
+                autoreleasepool {
+                    let page = CGRect(x: 0, y: 0, width: frame.width * scale, height: frame.height * scale)
+                    context.beginPage(withBounds: page, pageInfo: [:])
+                    context.cgContext.scaleBy(x: scale, y: scale)
+                    draw(frame, of: pdf, in: context.cgContext, inkScale: 2)
+                }
+            }
+        }
+        return file
+    }
+}
+
+/// Made only once the user has chosen where to send it.
+struct NotePDF: Transferable {
+    let note: Note
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .pdf) { SentTransferredFile(try $0.note.writePDF()) }
+    }
+}
+
+struct PageThumbnail: View {
+    let note: Note
+    let page: Int
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.clear
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .border(Color(.systemGray4))
+                    .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
+            }
+        }
+        .accessibilityHidden(true)
+        .task {
+            let (note, page) = (note, page)
+            image = await Task.detached { note.thumbnail(of: page) }.value
+        }
+    }
+}
+
+/// The pages of a note, to jump to one or to change their order.
+struct PagesView: View {
+    /// Gets the old position of the page at each new position.
+    let onArrange: ([Int]) -> Void
+    let onOpen: (Int) -> Void
+    /// The note as it was when the list opened. The pictures are drawn once from it.
+    @State private var note: Note
+    @State private var order: [Int]
+    @Environment(\.dismiss) private var dismiss
+
+    init(note: Note, onArrange: @escaping ([Int]) -> Void, onOpen: @escaping (Int) -> Void) {
+        self.onArrange = onArrange
+        self.onOpen = onOpen
+        _note = State(initialValue: note)
+        _order = State(initialValue: Array(note.pageFrames.indices))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(order, id: \.self) { page in
+                        let position = order.firstIndex(of: page) ?? 0
+                        Button {
+                            onOpen(position)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 20) {
+                                PageThumbnail(note: note, page: page).frame(width: 110, height: 140)
+                                Text("\(position + 1)페이지").foregroundStyle(.black)
+                            }
+                        }
+                    }
+                    .onMove { from, to in
+                        var moved = Array(order.indices)
+                        moved.move(fromOffsets: from, toOffset: to)
+                        order = moved.map { order[$0] }
+                        onArrange(moved)
+                    }
+                } footer: {
+                    Text("누르면 그 페이지로 이동하고, 길게 눌러 끌면 순서가 바뀝니다.")
+                }
+            }
+            .navigationTitle("페이지 미리보기")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("완료") { dismiss() } }
+        }
+    }
+}

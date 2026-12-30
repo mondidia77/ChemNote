@@ -4,6 +4,7 @@ import SwiftUI
 struct Handoff: Identifiable {
     let id = UUID()
     let area: CGRect
+    var strokes: [Date]?
     /// The handwriting below the instructions, so that a single picture is enough.
     let image: Data
 

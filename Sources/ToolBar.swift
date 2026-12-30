@@ -83,7 +83,7 @@ struct ToolSettings: Codable, Equatable {
             PKInkingTool(
                 inkType, color: UIColor(Color(hex: color)).withAlphaComponent(kind == .highlighter ? 0.4 : 1), width: points)
         case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.bitmap, width: 24)
-        // The canvas does not draw while texts are typed.
+        // The canvas does not draw with these.
         case .lasso, .text: PKLassoTool()
         }
     }
@@ -149,7 +149,11 @@ struct ToolBar: View {
                     }
                     .pickerStyle(.segmented)
                     .fixedSize()
-                case .lasso, .text:
+                case .lasso:
+                    Text("필기를 감싸면 변환·복사·삭제 메뉴가 나옵니다")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                case .text:
                     EmptyView()
                 }
             }

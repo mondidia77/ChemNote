@@ -14,7 +14,7 @@ final class TouchTests: XCTestCase {
         app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
-        app.staticTexts["새 노트"].firstMatch.tap()
+        app.buttons["note"].firstMatch.tap()
 
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
@@ -70,7 +70,7 @@ final class TouchTests: XCTestCase {
         app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
-        app.staticTexts["새 노트"].firstMatch.tap()
+        app.buttons["note"].firstMatch.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
@@ -134,7 +134,7 @@ final class TouchTests: XCTestCase {
         app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note()), as: UTF8.self)
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
-        app.staticTexts["새 노트"].firstMatch.tap()
+        app.buttons["note"].firstMatch.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
@@ -213,9 +213,7 @@ final class TouchTests: XCTestCase {
         app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note()), as: UTF8.self)
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
-        app.staticTexts["새 노트"].firstMatch.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
-        XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
             page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
         }
@@ -233,13 +231,32 @@ final class TouchTests: XCTestCase {
         shoot("h1 settings")
         XCTAssertEqual(toggle.value as? String, "1")
         app.buttons["완료"].tap()
+        app.buttons["note"].firstMatch.tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
 
         // Tapping the chosen pen would open its options.
         let pen = app.buttons["펜"].firstMatch
         if !pen.isSelected { pen.tap() }
         point(100, 200).press(forDuration: 0.05, thenDragTo: point(300, 220))
-        app.buttons["텍스트 변환"].tap()
+        app.buttons["올가미"].tap()
+        let convert = app.descendants(matching: .any)["텍스트로 변환"].firstMatch
         point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
+        XCTAssertTrue(convert.waitForExistence(timeout: 5))
+        shoot("l1 picked")
+        // The picked handwriting is dragged, then this is undone.
+        point(200, 210).press(forDuration: 0.05, thenDragTo: point(500, 410))
+        XCTAssertTrue(convert.waitForExistence(timeout: 5))
+        shoot("l2 moved")
+        app.descendants(matching: .any)["복제"].firstMatch.tap()
+        shoot("l3 duplicated")
+        app.buttons["실행 취소"].tap()
+        app.buttons["실행 취소"].tap()
+        shoot("l4 both undone")
+        point(60, 350).press(forDuration: 0.05, thenDragTo: point(700, 550))
+        XCTAssertFalse(convert.waitForExistence(timeout: 2))
+        point(60, 150).press(forDuration: 0.05, thenDragTo: point(400, 280))
+        XCTAssertTrue(convert.waitForExistence(timeout: 5))
+        convert.tap()
         XCTAssertTrue(app.buttons["이미지 복사하고 Claude 열기"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["이미지 복사하고 Gemini 열기"].exists)
         UIPasteboard.general.string = "```\nH₂O 물\n```"
@@ -290,7 +307,50 @@ final class TouchTests: XCTestCase {
         page.pinch(withScale: 2, velocity: 2)
         shoot("n4 zoomed")
         app.buttons["페이지"].firstMatch.tap()
-        XCTAssertFalse(app.buttons["빈 마지막 페이지 삭제"].firstMatch.isEnabled)
+        let remove = app.buttons["빈 마지막 페이지 삭제"].firstMatch
+        XCTAssertFalse(remove.isEnabled)
+        app.buttons["페이지 추가"].firstMatch.tap()
+        app.buttons["페이지"].firstMatch.tap()
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.isEnabled)
+
+        // The empty third page is moved to the front, so the last one is not empty any more.
+        app.buttons["페이지 미리보기"].firstMatch.tap()
+        let third = app.buttons["3페이지"].firstMatch
+        XCTAssertTrue(third.waitForExistence(timeout: 5))
+        shoot("o1 pages")
+        third.press(
+            forDuration: 1, thenDragTo: app.buttons["1페이지"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)),
+            withVelocity: .slow, thenHoldForDuration: 0.5)
+        shoot("o2 arranged")
+        app.buttons["2페이지"].firstMatch.tap()
+        shoot("o3 opened the second page")
+        app.buttons["페이지"].firstMatch.tap()
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertFalse(remove.isEnabled)
+        app.buttons["페이지 미리보기"].firstMatch.tap()
+        app.buttons["완료"].firstMatch.tap()
+
+        app.buttons["노트 목록"].firstMatch.tap()
+        app.buttons["새 폴더"].firstMatch.tap()
+        let name = app.alerts.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.typeText("Chem")
+        app.alerts.buttons["저장"].tap()
+        let folder = app.buttons["folder"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        shoot("q1 library")
+        let notes = app.buttons.matching(identifier: "note")
+        XCTAssertEqual(notes.count, 2)
+        notes.firstMatch.press(forDuration: 1.2)
+        app.buttons["폴더로 이동"].firstMatch.tap()
+        app.buttons["Chem"].firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(notes.count, 1)
+        folder.tap()
+        XCTAssertTrue(app.buttons["모든 노트"].firstMatch.waitForExistence(timeout: 5))
+        shoot("q2 folder")
+        XCTAssertEqual(notes.count, 1)
     }
 
     func testPicksAFont() throws {
@@ -301,7 +361,7 @@ final class TouchTests: XCTestCase {
         app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
-        app.staticTexts["새 노트"].firstMatch.tap()
+        app.buttons["note"].firstMatch.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 430, dy: 230)).tap()
@@ -335,7 +395,7 @@ final class TouchTests: XCTestCase {
             shot.lifetime = .keepAlways
             add(shot)
         }
-        app.staticTexts["Sample"].firstMatch.tap()
+        app.buttons["note"].firstMatch.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
@@ -375,19 +435,28 @@ final class TouchTests: XCTestCase {
         sleep(1)
         shoot("e erasing undone")
 
-        app.staticTexts["Sample"].firstMatch.press(forDuration: 1.2)
+        app.buttons["PDF로 내보내기"].firstMatch.tap()
+        sleep(3)
+        shoot("e share")
+        // Closes the share sheet.
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.95)).tap()
+        sleep(1)
+        app.buttons["노트 목록"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["note"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["note"].firstMatch.press(forDuration: 1.2)
         app.buttons["이름 변경"].firstMatch.tap()
         let field = app.alerts.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText(" 2")
         app.alerts.buttons["저장"].tap()
-        XCTAssertTrue(app.staticTexts["Sample 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Sample 2")).firstMatch.waitForExistence(timeout: 5))
 
         app.buttons["설정"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["변환 방법"].firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         shoot("f settings")
         app.buttons["완료"].tap()
+        app.buttons["note"].firstMatch.tap()
         app.buttons["펜"].firstMatch.tap()
         XCUIDevice.shared.orientation = .portrait
         sleep(2)

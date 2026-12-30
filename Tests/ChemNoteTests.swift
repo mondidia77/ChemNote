@@ -198,6 +198,87 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertFalse(note.canRemoveLastPage)
     }
 
+    func testLassoPicksStrokesAndConvertsOnlyThose() throws {
+        var note = sampleNote()
+        let ring = [CGPoint(x: 20, y: 0), CGPoint(x: 80, y: 0), CGPoint(x: 80, y: 60), CGPoint(x: 20, y: 60), CGPoint(x: 21, y: 2)]
+        XCTAssertEqual(note.drawing.strokes(inside: lassoShape(ring)), [0])
+        // A straight line stands for a box.
+        XCTAssertEqual(note.drawing.strokes(inside: lassoShape([CGPoint(x: 250, y: 0), CGPoint(x: 350, y: 60)])), [1])
+        XCTAssertEqual(note.drawing.strokes(inside: lassoShape([CGPoint(x: 100, y: 0), CGPoint(x: 200, y: 60)])), [])
+
+        // The second stroke is in the same area but was not picked.
+        note.formulas = [Formula(
+            text: "x", area: CGRect(x: 0, y: 0, width: 400, height: 50), strokes: [note.drawing.strokes[0].path.creationDate])]
+        note = try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(note))
+        note.drawing.strokes[1].path = PKStrokePath(
+            controlPoints: Array(note.drawing.strokes[1].path), creationDate: Date(timeIntervalSinceNow: 60))
+        note.placeText(note.formulas[0].id)
+        XCTAssertEqual(note.drawing.strokes.count, 1)
+        XCTAssertGreaterThan(try XCTUnwrap(note.drawing.strokes.first).renderBounds.minX, 200)
+    }
+
+    func testArrangesPagesAndExportsThem() throws {
+        var note = sampleNote()
+        note.title = "a/b"
+        note.paper = .grid
+        note.pageCount = 3
+        note.placeText(note.formulas[0].id)
+        note.arrangePages([1, 2, 0])
+        let top = note.pageFrames[2].minY
+        XCTAssertEqual(try XCTUnwrap(note.drawing.strokes.first).renderBounds.midY, top + 25, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(note.formulas[0].area).minY, top)
+        XCTAssertEqual(try XCTUnwrap(note.formulas[0].ink?.strokes.first).renderBounds.midY, top + 25, accuracy: 1)
+        note.arrangePages([0, 0, 1])
+        XCTAssertEqual(try XCTUnwrap(note.formulas[0].area).minY, top)
+
+        let file = try note.writePDF()
+        XCTAssertEqual(file.lastPathComponent, "a-b.pdf")
+        let pdf = try XCTUnwrap(PDFPages(url: file))
+        XCTAssertEqual(pdf.frames.count, 3)
+        let page = pdf.frames[2]
+        let picture = XCTAttachment(image: UIGraphicsImageRenderer(size: CGSize(width: 700, height: 300)).image {
+            $0.cgContext.translateBy(x: 0, y: -page.minY)
+            pdf.draw(page, in: $0.cgContext)
+        })
+        picture.name = "x1 exported page"
+        picture.lifetime = .keepAlways
+        add(picture)
+        XCTAssertNotNil(note.thumbnail(of: 2))
+        XCTAssertNil(note.thumbnail(of: 3))
+    }
+
+    func testArrangesThePagesOfAPDF() throws {
+        let file = URL.temporaryDirectory.appending(path: "Mixed.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: file) {
+            $0.beginPage()
+            $0.beginPage(withBounds: CGRect(x: 0, y: 0, width: 700, height: 350), pageInfo: [:])
+        }
+        let store = NoteStore()
+        let id = try XCTUnwrap(store.importPDF(file))
+        var note = try XCTUnwrap(store.notes.first { $0.id == id })
+        defer { store.delete(note) }
+        XCTAssertEqual(note.pageFrames.map(\.height), [2000, 700])
+        note.arrangePages([1, 0])
+        XCTAssertEqual(note.pageFrames.map(\.height), [700, 2000])
+        note.arrangePages([1, 0])
+        XCTAssertEqual(note.pdfOrder, [0, 1])
+    }
+
+    func testFoldersKeepTheirNotes() throws {
+        let store = NoteStore()
+        let folder = Folder(name: "화학")
+        store.save(folder)
+        let id = store.add(in: folder.id)
+        let opened = NoteStore()
+        XCTAssertEqual(opened.folders.first { $0.id == folder.id }?.name, "화학")
+        XCTAssertEqual(opened.notes(in: folder.id).map(\.id), [id])
+        XCTAssertFalse(opened.notes(in: nil).contains { $0.id == id })
+        opened.delete(folder)
+        let note = try XCTUnwrap(opened.notes(in: nil).first { $0.id == id })
+        opened.delete(note)
+        XCTAssertNil(opened.error)
+    }
+
     func testHandsWritingToAnotherAppAndCleansTheAnswer() throws {
         let png = sampleNote().drawing.png(of: CGRect(x: 0, y: 0, width: 100, height: 50))
         let image = try XCTUnwrap(UIImage(data: Handoff(png: png, area: .zero).image))

@@ -7,6 +7,8 @@ struct Formula: Codable, Identifiable {
     var text: String
     /// Where the handwriting was. Nil for typed texts and in notes saved before replacing existed.
     var area: CGRect?
+    /// When each converted stroke was drawn, so that others in the same area stay. Nil in older notes.
+    var strokes: [Date]?
     /// The handwriting this text replaced on the page. Nil while the handwriting is still there, empty for typed texts.
     var ink: PKDrawing?
     /// Set once the user moves or resizes the text. Until then both follow `area`.
@@ -84,12 +86,61 @@ struct Note: Codable, Identifiable {
     /// Nil for a PDF and for notes made before there were pages.
     var pageCount: Int?
     var paper: Paper?
+    /// The page of the PDF at each position, or nil while they are in the order of the file.
+    var pdfOrder: [Int]?
+    /// Nil outside of all folders.
+    var folder: UUID?
 
     var size: CGSize {
         if let pdfSize { return pdfSize }
         guard let pageCount else { return notePageSize }
         return CGSize(
             width: notePageSize.width, height: CGFloat(pageCount) * (Paper.pageHeight + Paper.gap) - Paper.gap)
+    }
+
+    var pageFrames: [CGRect] {
+        guard let pageCount else {
+            let pdf = pdfSize == nil ? nil : PDFPages(url: pdfURL, order: pdfOrder)
+            return pdf?.frames ?? [CGRect(origin: .zero, size: size)]
+        }
+        return (0..<pageCount).map {
+            CGRect(x: 0, y: CGFloat($0) * (Paper.pageHeight + Paper.gap), width: size.width, height: Paper.pageHeight)
+        }
+    }
+
+    /// Moves the pages with everything on them. `order` holds the old position of the page at each new position.
+    mutating func arrangePages(_ order: [Int]) {
+        let frames = pageFrames
+        guard order.sorted() == Array(frames.indices) else { return }
+        var shifts = [CGFloat](repeating: 0, count: frames.count)
+        var top: CGFloat = 0
+        for page in order {
+            shifts[page] = top - frames[page].minY
+            top += frames[page].height + Paper.gap
+        }
+        func page(at y: CGFloat) -> Int { frames.lastIndex { $0.minY <= y } ?? 0 }
+        func down(_ distance: CGFloat) -> CGAffineTransform { CGAffineTransform(translationX: 0, y: distance) }
+
+        let strokes = Dictionary(grouping: drawing.strokes) { page(at: $0.renderBounds.midY) }
+        drawing = PKDrawing()
+        for (page, strokes) in strokes.sorted(by: { $0.key < $1.key }) {
+            drawing.append(PKDrawing(strokes: strokes).transformed(using: down(shifts[page])))
+        }
+        for index in formulas.indices {
+            // A text can be on another page than the handwriting it came from.
+            if let origin = formulas[index].origin, let frame = formulas[index].layout?.frame {
+                formulas[index].origin = CGPoint(x: origin.x, y: origin.y + shifts[page(at: frame.midY)])
+            }
+            if let area = formulas[index].area {
+                let distance = shifts[page(at: area.midY)]
+                formulas[index].area = area.offsetBy(dx: 0, dy: distance)
+                formulas[index].ink = formulas[index].ink?.transformed(using: down(distance))
+            }
+        }
+        if pdfSize != nil {
+            let old = pdfOrder ?? Array(frames.indices)
+            pdfOrder = order.map { old[$0] }
+        }
     }
 
     /// Only an empty page can be removed, so nothing written is lost.
@@ -108,8 +159,11 @@ struct Note: Codable, Identifiable {
         guard let index = formulas.firstIndex(where: { $0.id == id }),
               formulas[index].ink == nil, let area = formulas[index].area else { return }
         // Judged by the middle, so a neighbour that only touches the edge stays.
-        let isInside = { (stroke: PKStroke) in
-            area.contains(CGPoint(x: stroke.renderBounds.midX, y: stroke.renderBounds.midY))
+        let times = formulas[index].strokes
+        let isInside = { (stroke: PKStroke) -> Bool in
+            guard area.contains(CGPoint(x: stroke.renderBounds.midX, y: stroke.renderBounds.midY)) else { return false }
+            guard let times else { return true }
+            return times.contains { abs($0.timeIntervalSince(stroke.path.creationDate)) < 0.001 }
         }
         formulas[index].ink = PKDrawing(strokes: drawing.strokes.filter(isInside))
         drawing.strokes.removeAll(where: isInside)
@@ -125,10 +179,16 @@ struct Note: Codable, Identifiable {
     }
 }
 
+struct Folder: Codable, Identifiable {
+    var id = UUID()
+    var name: String
+}
+
 /// One JSON file per note in Documents. Used from the main thread only.
 @Observable
 final class NoteStore {
     var notes: [Note] = []
+    private(set) var folders: [Folder] = []
     var error: String?
 
     init() {
@@ -157,21 +217,58 @@ final class NoteStore {
             }
         }
         notes.sort { $0.created > $1.created }
+        // Without this file every note is shown outside of the folders.
+        if let data = try? Data(contentsOf: Self.foldersURL) {
+            do {
+                folders = try PropertyListDecoder().decode([Folder].self, from: data)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
-    func add(_ paper: Paper = .plain) -> UUID {
-        let note = Note(pageCount: 1, paper: paper)
+    // Not a JSON file, those are notes.
+    private static let foldersURL = URL.documentsDirectory.appending(path: "Folders.plist")
+
+    /// Adds the folder or replaces the one with the same id.
+    func save(_ folder: Folder) {
+        var new = folders
+        if let index = new.firstIndex(where: { $0.id == folder.id }) { new[index] = folder } else { new.append(folder) }
+        saveFolders(new)
+    }
+
+    /// The notes in the folder stay and are shown outside of the folders again.
+    func delete(_ folder: Folder) {
+        saveFolders(folders.filter { $0.id != folder.id })
+    }
+
+    private func saveFolders(_ new: [Folder]) {
+        do {
+            try PropertyListEncoder().encode(new).write(to: Self.foldersURL, options: .atomic)
+            folders = new
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// The notes in a folder, or for nil those in none that exists.
+    func notes(in folder: UUID?) -> [Note] {
+        notes.filter { note in folders.first { $0.id == note.folder }?.id == folder }
+    }
+
+    func add(_ paper: Paper = .plain, in folder: UUID? = nil) -> UUID {
+        let note = Note(pageCount: 1, paper: paper, folder: folder)
         notes.insert(note, at: 0)
         save(note)
         return note.id
     }
 
     /// Makes a new note with the PDF as its background. Returns nil and sets `error` when it cannot be read.
-    func importPDF(_ file: URL) -> UUID? {
+    func importPDF(_ file: URL, in folder: UUID? = nil) -> UUID? {
         // Files picked outside the app can only be read between these calls.
         let isScoped = file.startAccessingSecurityScopedResource()
         defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
-        var note = Note(title: file.deletingPathExtension().lastPathComponent)
+        var note = Note(title: file.deletingPathExtension().lastPathComponent, folder: folder)
         do {
             try FileManager.default.copyItem(at: file, to: note.pdfURL)
         } catch {
