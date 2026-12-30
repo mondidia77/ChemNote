@@ -570,16 +570,18 @@ struct NoteCanvas: UIViewRepresentable {
                 let isThere = canvas?.drawing.strokes.contains {
                     abs($0.path.creationDate.timeIntervalSince(clean.path.creationDate)) < 0.001
                 } == true
-                let shift = noticed.map { shape in
+                let shift: String = noticed.map { (shape: CleanShape) -> String in
                     let away = shape.moved(onto: points)
                     return " · 어긋남 \(Int(away.points[0].x - shape.points[0].x)), \(Int(away.points[0].y - shape.points[0].y))"
                 } ?? ""
                 let turned = rough.transform.isIdentity ? "" : " · 변환 \(String(format: "%.2f", rough.transform.a))"
-                let look = "\(tool.inkType.rawValue.split(separator: ".").last ?? "") \(String(format: "%.1f", clean.path.first?.size.width ?? 0))pt"
+                let kind: String = tool.inkType.rawValue.components(separatedBy: ".").last ?? ""
+                let width: CGFloat = clean.path.first?.size.width ?? 0
+                let look: String = "\(kind) " + String(format: "%.1fpt", width)
+                let seen: String = self?.visibility(of: shape.applying(rough.transform), in: tool.color) ?? ""
+                let result: String = isThere ? "보정함" : "보정이 되돌려짐"
                 ShapeLog.add(
-                    points, noticed: drawn.shape != nil, rest: rest,
-                    result: (isThere ? "보정함" : "보정이 되돌려짐") + " · \(look)\(shift)\(turned) · "
-                        + (self?.visibility(of: shape.applying(rough.transform), in: tool.color) ?? ""))
+                    points, noticed: drawn.shape != nil, rest: rest, result: "\(result) · \(look)\(shift)\(turned) · \(seen)")
             }
         }
 
@@ -601,11 +603,12 @@ struct NoteCanvas: UIViewRepresentable {
                 data: &bytes, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return "" }
             context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
-            var ink: (red: CGFloat, green: CGFloat, blue: CGFloat) = (0, 0, 0)
-            color.getRed(&ink.red, green: &ink.green, blue: &ink.blue, alpha: nil)
-            let isShown = stride(from: 0, to: bytes.count, by: 4).contains { index in
-                abs(CGFloat(bytes[index]) / 255 - ink.red) < 0.35 && abs(CGFloat(bytes[index + 1]) / 255 - ink.green) < 0.35
-                    && abs(CGFloat(bytes[index + 2]) / 255 - ink.blue) < 0.35
+            let hex: Int = Color(color).hex
+            let ink: [Int] = [hex >> 16 & 0xFF, hex >> 8 & 0xFF, hex & 0xFF]
+            var isShown = false
+            for start in stride(from: 0, to: bytes.count, by: 4) {
+                let differences: [Int] = (0..<3).map { abs(Int(bytes[start + $0]) - ink[$0]) }
+                if differences.allSatisfy({ $0 < 90 }) { isShown = true }
             }
             return isShown ? "화면에 보임" : "화면에 안 보임"
         }
