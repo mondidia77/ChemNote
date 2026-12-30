@@ -22,13 +22,18 @@ struct NoteList: View {
     @State private var newTitle = ""
     @State private var importing = false
     @State private var showingSettings = false
+    @State private var query = ""
+    /// The notes with the searched words on a page.
+    @State private var matches: Set<UUID> = []
+    @State private var isSearching = false
+    @State private var unread = 0
 
     var body: some View {
         Group {
             // Not pushed, because swiping back would get in the way of drawing.
             if let note = store.notes.first(where: { $0.id == open }) {
                 NavigationStack {
-                    NoteEditor(note: store.binding(for: note))
+                    NoteEditor(note: store.binding(for: note), find: matches.contains(note.id) ? query : "")
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button("노트 목록", systemImage: "chevron.left") { open = nil }
@@ -46,9 +51,14 @@ struct NoteList: View {
     }
 
     private var cards: some View {
-        let notes = store.notes(in: folder)
-        let folders = folder == nil ? store.folders : []
+        let isFiltered = !query.searchKey.isEmpty
+        let notes = isFiltered
+            ? store.notes.filter { $0.title.searchKey.contains(query.searchKey) || matches.contains($0.id) }
+            : store.notes(in: folder)
+        let folders = folder == nil && !isFiltered ? store.folders : []
         return ScrollView {
+            if isSearching { ProgressView("노트를 읽는 중").padding(.top, 24) }
+            if unread > 0 { Text("노트 \(unread)개는 손글씨를 읽지 못했습니다.").foregroundStyle(.red).padding(.top, 24) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 24, alignment: .top)], spacing: 32) {
                 ForEach(folders) { folderCard($0) }
                 ForEach(notes) { noteCard($0) }
@@ -57,7 +67,9 @@ struct NoteList: View {
         }
         .background(Color(.systemGroupedBackground))
         .overlay {
-            if notes.isEmpty, folders.isEmpty {
+            if isFiltered {
+                if notes.isEmpty, !isSearching { ContentUnavailableView.search(text: query) }
+            } else if notes.isEmpty, folders.isEmpty {
                 ContentUnavailableView("오른쪽 위에서 새 노트를 만드세요", systemImage: "pencil.and.scribble")
             }
         }
@@ -88,6 +100,8 @@ struct NoteList: View {
         cards
             .navigationTitle(store.folders.first { $0.id == folder }?.name ?? "노트")
             .toolbar { libraryBar }
+            .searchable(text: $query, prompt: "제목, 텍스트, 손글씨 검색")
+            .task(id: query) { await search() }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
                 switch result {
                 case .success(let file):
@@ -97,6 +111,25 @@ struct NoteList: View {
                 }
             }
             .sheet(isPresented: $showingSettings) { SettingsView() }
+    }
+
+    /// Shows each note as soon as the words are found in it.
+    private func search() async {
+        matches = []
+        unread = 0
+        isSearching = !query.searchKey.isEmpty
+        // Waits until the typing stops.
+        guard isSearching, (try? await Task.sleep(for: .seconds(0.4))) != nil else { return }
+        let words = query
+        for note in store.notes {
+            let result = await Task.detached { Result { try note.find(words) } }.value
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let places): if !places.isEmpty { matches.insert(note.id) }
+            case .failure: unread += 1
+            }
+        }
+        isSearching = false
     }
 
     private var libraryWithAlerts: some View {

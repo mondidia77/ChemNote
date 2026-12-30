@@ -332,6 +332,133 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertFalse(typed.isBlankTyping)
     }
 
+    func testCleansRoughShapes() throws {
+        /// Walks along the corners with a trembling hand.
+        func rough(_ corners: [CGPoint], tremble: CGFloat = 2) -> [CGPoint] {
+            zip(corners, corners.dropFirst()).enumerated().flatMap { side, ends in
+                (0..<30).map { step in
+                    let part = CGFloat(step) / 30
+                    let off = tremble * sin(CGFloat(side * 30 + step) * 0.7)
+                    return CGPoint(
+                        x: ends.0.x + (ends.1.x - ends.0.x) * part + off, y: ends.0.y + (ends.1.y - ends.0.y) * part - off)
+                }
+            }
+        }
+        func around(_ count: Int, turned: CGFloat = 0, uneven: CGFloat = 0) -> [CGPoint] {
+            (0...count).map { index in
+                let angle = CGFloat(index % count) * 2 * .pi / CGFloat(count) - .pi / 2 + turned
+                let radius = 100 + uneven * (index % 2 == 0 ? 1 : -1)
+                return CGPoint(x: 300 + radius * cos(angle), y: 300 + radius * sin(angle))
+            }
+        }
+
+        let benzene = try XCTUnwrap(cleanShape(rough(around(6, turned: 0.08, uneven: 6))))
+        XCTAssertEqual(benzene.points.count, 7)
+        let sides = zip(benzene.points, benzene.points.dropFirst()).map { hypot($0.x - $1.x, $0.y - $1.y) }
+        XCTAssertEqual(try XCTUnwrap(sides.min()), try XCTUnwrap(sides.max()), accuracy: 0.01)
+        // Upright, with a corner at the top.
+        XCTAssertTrue(benzene.points.contains { abs($0.x - 300) < 5 && abs($0.y - 200) < 10 })
+
+        XCTAssertEqual(cleanShape(rough(around(5)))?.points.count, 6)
+        XCTAssertEqual(cleanShape(rough(around(3)))?.points.count, 4)
+        XCTAssertEqual(cleanShape(rough(around(40)))?.hasCorners, false)
+        // Begun in the middle of a side.
+        let box = [(200, 100), (300, 104), (297, 200), (100, 203), (102, 98), (195, 100)].map { CGPoint(x: $0.0, y: $0.1) }
+        let clean = try XCTUnwrap(cleanShape(rough(box, tremble: 1)))
+        XCTAssertEqual(clean.points.count, 5)
+        XCTAssertEqual(clean.points[0].y, clean.points[1].y)
+
+        let line = try XCTUnwrap(cleanShape(rough([CGPoint(x: 100, y: 100), CGPoint(x: 400, y: 110)])))
+        XCTAssertEqual(line.points.count, 2)
+        XCTAssertEqual(line.points[0].y, line.points[1].y, accuracy: 0.01)
+        let arrow = try XCTUnwrap(cleanShape(rough(
+            [(100, 100), (300, 104), (270, 80), (299, 103), (272, 128)].map { CGPoint(x: $0.0, y: $0.1) }, tremble: 1)))
+        XCTAssertEqual(arrow.points.count, 5)
+        XCTAssertEqual(arrow.points[1], arrow.points[3])
+        XCTAssertEqual(arrow.points[2].x, arrow.points[4].x, accuracy: 0.01)
+        // The bonds of a carbon chain.
+        XCTAssertEqual(cleanShape(rough([(0, 100), (90, 50), (180, 100), (270, 50)].map { CGPoint(x: $0.0, y: $0.1) }))?.points.count, 4)
+
+        // An arc, as in a curved arrow, and something tiny stay as they are.
+        XCTAssertNil(cleanShape((0..<60).map { CGPoint(x: 100 * cos(CGFloat($0) * 0.05), y: 100 * sin(CGFloat($0) * 0.05)) }))
+        XCTAssertNil(cleanShape([CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 0), CGPoint(x: 10, y: 1)]))
+
+        // The drawn stroke reaches the corners.
+        let stroke = benzene.stroke(with: PKInkingTool(.pen, color: .black, width: 3))
+        for corner in benzene.points {
+            XCTAssertTrue(stroke.path.interpolatedPoints(by: .distance(1)).contains {
+                hypot($0.location.x - corner.x, $0.location.y - corner.y) < 1.5
+            })
+        }
+    }
+
+    func testTapesMoveWithTheirPageAndCoverIt() throws {
+        var note = sampleNote()
+        note.pageCount = 2
+        XCTAssertTrue(note.canRemoveLastPage)
+        note.tapes = [Tape(frame: CGRect(x: 0, y: 0, width: 200, height: 100))]
+        note.arrangePages([1, 0])
+        XCTAssertEqual(note.tapes?.first?.frame.minY, note.pageFrames[1].minY)
+        XCTAssertFalse(note.canRemoveLastPage)
+        note = try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(note))
+
+        func pixel() throws -> [UInt8] {
+            let image = try XCTUnwrap(note.capture(CGRect(x: 60, y: note.pageFrames[1].minY + 60, width: 20, height: 20)).cgImage)
+            var bytes = [UInt8](repeating: 0, count: 4)
+            let context = try XCTUnwrap(CGContext(
+                data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return Array(bytes[0..<3])
+        }
+        XCTAssertLessThan(try pixel()[2], 200)
+        note.tapes?[0].isHiding = false
+        XCTAssertGreaterThan(try pixel()[2], 250)
+    }
+
+    func testFindsTextsHandwritingAndPDFs() throws {
+        XCTAssertEqual("H₂ SO₄".searchKey, "h2so4")
+        var note = sampleNote()
+        note.placeText(note.formulas[0].id)
+        XCTAssertEqual(try note.find("h2o").count, 1)
+        XCTAssertEqual(try note.find(" ").count, 0)
+
+        // HELLO in block letters.
+        let letters: [[(CGFloat, CGFloat)]] = [
+            [(0, 0), (0, 80)], [(45, 0), (45, 80)], [(0, 40), (45, 40)],
+            [(115, 0), (75, 0), (75, 80), (115, 80)], [(75, 40), (110, 40)],
+            [(145, 0), (145, 80), (185, 80)], [(210, 0), (210, 80), (250, 80)],
+            [(280, 10), (295, 0), (310, 0), (325, 10), (325, 70), (310, 80), (295, 80), (280, 70), (280, 10)]
+        ]
+        let pen = PKInkingTool(.pen, color: .black, width: 6)
+        note = Note(pageCount: 2)
+        note.drawing = PKDrawing(strokes: letters.map { letter in
+            CleanShape(points: letter.map { CGPoint(x: 300 + $0.0, y: 2500 + $0.1) }).stroke(with: pen)
+        })
+        defer { try? FileManager.default.removeItem(at: note.linesURL) }
+        let read = try note.handwriting()
+        print("READ", read.map(\.guesses))
+        let place = try XCTUnwrap(note.find("hello").first)
+        XCTAssertTrue(CGRect(x: 250, y: 2450, width: 450, height: 180).contains(place), "\(place)")
+        // From now on it comes from the file, until the page changes.
+        let data = try String(contentsOf: note.linesURL, encoding: .utf8)
+        try data.replacingOccurrences(of: read[0].guesses[0], with: "stored").write(to: note.linesURL, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try note.find("stored").count, 1)
+        note.drawing.strokes.removeLast()
+        XCTAssertEqual(try note.find("stored").count, 0)
+
+        let file = URL.temporaryDirectory.appending(path: "Find.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: file) { context in
+            for word in ["Benzene ring", "Toluene"] {
+                context.beginPage()
+                (word as NSString).draw(at: CGPoint(x: 100, y: 100), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
+            }
+        }
+        let found = try XCTUnwrap(PDFPages(url: file, order: [1, 0])).find("BENZENE")
+        XCTAssertEqual(found.count, 1)
+        XCTAssertGreaterThan(try XCTUnwrap(found.first).minY, 2016)
+    }
+
     /// One stroke inside the converted area and one outside it.
     private func sampleNote() -> Note {
         func stroke(at x: CGFloat) -> PKStroke {

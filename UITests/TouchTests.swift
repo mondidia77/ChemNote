@@ -294,6 +294,90 @@ final class TouchTests: XCTestCase {
             .matching(NSPredicate(format: "value == %@", "H₂O 물")).firstMatch.exists)
     }
 
+    func testShapesTapesAndSearch() throws {
+        continueAfterFailure = false
+        let note = Note(title: "Water", formulas: [
+            Formula(text: "H₂O", area: CGRect(x: 100, y: 100, width: 200, height: 60), ink: PKDrawing())
+        ])
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["note"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let pen = app.buttons["펜"].firstMatch
+        if !pen.isSelected { pen.tap() }
+        // Held at the end the line becomes level, otherwise it stays as it was drawn.
+        point(100, 300).press(forDuration: 0.05, thenDragTo: point(400, 315), withVelocity: .default, thenHoldForDuration: 1.5)
+        point(100, 360).press(forDuration: 0.05, thenDragTo: point(400, 375))
+        shoot("s1 held and not held")
+
+        app.buttons["올가미"].tap()
+        app.buttons["올가미"].tap()
+        XCTAssertTrue(app.buttons["사각형"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["사각형"].firstMatch.tap()
+        point(700, 500).tap()
+        XCTAssertTrue(app.buttons["사각형"].firstMatch.waitForNonExistence(timeout: 5))
+        let convert = app.descendants(matching: .any)["변환"].firstMatch
+        point(60, 60).press(forDuration: 0.05, thenDragTo: point(460, 335))
+        XCTAssertTrue(convert.waitForExistence(timeout: 5))
+        shoot("s2 text and ink picked")
+        point(413, 313).press(forDuration: 0.05, thenDragTo: point(613, 413))
+        XCTAssertTrue(convert.waitForExistence(timeout: 5))
+        shoot("s3 enlarged")
+        app.buttons["실행 취소"].tap()
+        shoot("s4 undone")
+
+        app.buttons["가림 테이프"].tap()
+        let (hide, show) = (app.buttons["모두 가리기"].firstMatch, app.buttons["모두 보기"].firstMatch)
+        XCTAssertFalse(show.isEnabled)
+        point(90, 90).press(forDuration: 0.05, thenDragTo: point(330, 180))
+        shoot("s5 covered")
+        XCTAssertTrue(show.isEnabled)
+        point(150, 130).tap()
+        shoot("s6 shown")
+        XCTAssertTrue(hide.isEnabled)
+        XCTAssertFalse(show.isEnabled)
+        hide.tap()
+        XCTAssertTrue(show.isEnabled)
+        app.buttons["지우개"].tap()
+        point(150, 130).tap()
+        app.buttons["가림 테이프"].tap()
+        XCTAssertFalse(show.isEnabled)
+        XCTAssertFalse(hide.isEnabled)
+
+        app.buttons["찾기"].firstMatch.tap()
+        let field = app.textFields["노트에서 찾기"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("h2o")
+        XCTAssertTrue(app.staticTexts["1/1"].waitForExistence(timeout: 60))
+        shoot("s7 found")
+        app.buttons["찾기 끝내기"].tap()
+
+        app.buttons["노트 목록"].firstMatch.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("h2o")
+        sleep(2)
+        XCTAssertTrue(app.buttons["note"].firstMatch.waitForExistence(timeout: 60))
+        shoot("s8 library search")
+        search.typeText("zz")
+        XCTAssertTrue(app.buttons["note"].firstMatch.waitForNonExistence(timeout: 5))
+    }
+
     func testPaperAndPages() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -18,17 +18,39 @@ struct NoteEditor: View {
     @State private var showingSettings = false
     @State private var showingPages = false
     @State private var error: String?
+    @State private var finding: Bool
+    @State private var words: String
+    @State private var found: [CGRect] = []
+    @State private var currentFound = 0
+
+    /// Opens with these words marked on the page, unless they are empty.
+    init(note: Binding<Note>, find words: String = "") {
+        _note = note
+        _words = State(initialValue: words)
+        _finding = State(initialValue: !words.isEmpty)
+    }
+
+    private var canvas: some View {
+        NoteCanvas(
+            drawing: $note.drawing, formulas: $note.formulas, tapes: $note.tapes, selected: $selected,
+            pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
+            pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
+            marks: found, currentMark: currentFound,
+            tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: convert, capture: note.capture
+        )
+        .background(Color(.systemGray5))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            ToolBar(settings: $tools, ref: ref, isPDF: note.pdfSize != nil)
-            NoteCanvas(
-                drawing: $note.drawing, formulas: $note.formulas, selected: $selected,
-                pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
-                pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
-                tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: convert, capture: note.capture
-            )
-            .background(Color(.systemGray5))
+            ToolBar(settings: $tools, ref: ref, isPDF: note.pdfSize != nil, tapes: $note.tapes)
+            if finding {
+                FindBar(note: note, words: $words, found: $found, current: $currentFound, onShow: show) {
+                    finding = false
+                    found = []
+                }
+            }
+            canvas
             if note.formulas.contains(where: { $0.ink == nil }) { formulaList }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -45,6 +67,7 @@ struct NoteEditor: View {
                 if busy {
                     ProgressView().accessibilityLabel("변환 중")
                 }
+                Button("찾기", systemImage: "magnifyingglass") { finding = true }
                 Menu("페이지", systemImage: "doc.badge.gearshape") {
                     Button("페이지 미리보기", systemImage: "square.grid.2x2") { showingPages = true }
                     if note.pdfSize == nil {
@@ -163,6 +186,13 @@ struct NoteEditor: View {
         let bottom = max(canvas.contentSize.height - canvas.bounds.height, 0)
         let top = note.pageFrames[index].minY * canvas.zoomScale
         canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: min(top, bottom)), animated: false)
+    }
+
+    private func show(_ place: CGRect) {
+        guard let canvas = ref.view else { return }
+        let scale = canvas.zoomScale
+        let area = place.applying(CGAffineTransform(scaleX: scale, y: scale))
+        canvas.scrollRectToVisible(area.insetBy(dx: -40, dy: -80), animated: true)
     }
 
     private func zoom(_ scale: (PageCanvas) -> CGFloat) {

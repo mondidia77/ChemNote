@@ -1,5 +1,6 @@
 import SwiftUI
 import PencilKit
+import UniformTypeIdentifiers
 
 /// Lets the editor read the scroll position of the live canvas.
 final class CanvasRef {
@@ -75,12 +76,16 @@ enum TextAction {
 struct NoteCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
     @Binding var formulas: [Formula]
+    @Binding var tapes: [Tape]?
     @Binding var selected: UUID?
     let pageSize: CGSize
     let pageCount: Int?
     let paper: Paper
     let pdf: URL?
     let pdfOrder: [Int]?
+    /// The places found by a search, and which one is shown.
+    let marks: [CGRect]
+    let currentMark: Int
     let tools: ToolSettings
     let fingerDraws: Bool
     let ref: CanvasRef
@@ -116,6 +121,8 @@ struct NoteCanvas: UIViewRepresentable {
         }
         context.coordinator.updateGestures()
         context.coordinator.showTexts()
+        context.coordinator.showTapes()
+        context.coordinator.showMarks()
     }
 
     func makeCoordinator() -> Coordinator {
@@ -150,13 +157,20 @@ struct NoteCanvas: UIViewRepresentable {
         private let lasso = UIPanGestureRecognizer()
         private let lassoLine = CAShapeLayer()
         private var lassoPoints: [CGPoint] = []
-        /// The handwriting picked with the lasso: positions in `drawing`, and the area around it.
-        /// `capture` is what the lasso went around. Without handwriting there, both are the same.
-        private var picked: (strokes: [Int], area: CGRect, capture: CGRect, drawing: PKDrawing)?
+        /// What was picked with the lasso: positions in `drawing`, texts, and the area around them.
+        /// `capture` is what the lasso went around. With nothing there, both are the same.
+        private var picked: (strokes: [Int], texts: [UUID], area: CGRect, capture: CGRect, drawing: PKDrawing)?
+        /// Around what is picked, with the handle that resizes it.
+        private let pickedOutline = SelectionOutline()
+        private var resizesPicked = false
+        /// Turns a drawing that ends with a pause into a clean shape.
+        private let hold = HoldRecognizer()
+        private var tapeViews: [TapeView] = []
+        private let markLayers = [CAShapeLayer(), CAShapeLayer()]
         private var pdfPages: PDFPages?
         /// The text selected in the PDF.
         private var quote: (text: String, area: CGRect)?
-        /// The picked handwriting while it is dragged. The original stays until the finger lifts.
+        /// A picture of what is picked while it is dragged. The original stays until the finger lifts.
         private var ghost: UIImageView?
         private var pastePoint = CGPoint.zero
 
@@ -236,6 +250,17 @@ struct NoteCanvas: UIViewRepresentable {
             lasso.delegate = self
             layer.addGestureRecognizer(lasso)
             layer.layer.addSublayer(lassoLine)
+            pickedOutline.layer.zPosition = 3
+            hold.space = layer
+            hold.delaysTouchesEnded = false
+            hold.onHold = { [weak self] in self?.straighten($0) }
+            canvas.addGestureRecognizer(hold)
+            for (mark, color) in zip(markLayers, [UIColor.systemYellow, .systemOrange]) {
+                mark.fillColor = color.withAlphaComponent(0.35).cgColor
+                // Above the texts and tapes, which are added later.
+                mark.zPosition = 2
+                layer.layer.addSublayer(mark)
+            }
             pinToOrigin(layer)
             canvas.addSubview(layer)
             canvas.panGestureRecognizer.require(toFail: pan)
@@ -248,7 +273,8 @@ struct NoteCanvas: UIViewRepresentable {
 
         private var isLassoing: Bool { parent.tools.kind == .lasso }
         /// Tools whose drags are handled here instead of by the canvas.
-        private var isPicking: Bool { isLassoing || parent.tools.kind == .select }
+        private var isPicking: Bool { isLassoing || isTaping || parent.tools.kind == .select }
+        private var isTaping: Bool { parent.tools.kind == .tape }
 
         func toolChanged() {
             pick([])
@@ -263,7 +289,7 @@ struct NoteCanvas: UIViewRepresentable {
         /// Also deselects when a touch lands beside the texts.
         private func takesTouch(at point: CGPoint, isTouch: Bool) -> Bool {
             // While typing, touches beside the text end it or are handwriting for it.
-            if editing != nil || text(at: point) != nil { return true }
+            if editing != nil || tape(at: point) != nil || text(at: point) != nil { return true }
             if isTouch, parent.selected != nil {
                 DispatchQueue.main.async { self.parent.selected = nil }
             }
@@ -281,16 +307,19 @@ struct NoteCanvas: UIViewRepresentable {
                 // The dot of an i is a tap too, so near the text the Pencil always writes.
                 return !(touch.type == .pencil ? writingArea(around: frame) : frame).contains(point)
             }
-            let isPicked = picked?.area.contains(point) == true
-            if gesture == lasso { return isPicked || text(at: point) == nil }
+            let isPicked = picked?.area.contains(point) == true || isOnPickedHandle(point)
+            // A tape can also begin on a text, to cover it.
+            if gesture == lasso { return isPicked || isTaping || text(at: point) == nil }
             // A second finger must not replace the text that is being dragged.
-            if gesture.numberOfTouches == 0 { grabbed = isPicked ? nil : text(at: point) }
+            if gesture.numberOfTouches == 0 { grabbed = isPicked || isTaping ? nil : text(at: point) }
             // Beside the texts, which only the text tool allows here, a drag scrolls.
             return grabbed != nil
         }
 
         /// The topmost text at a point on the page, and whether the point is on its resize handle.
         private func text(at point: CGPoint) -> (formula: Formula, resizing: Bool)? {
+            // Not through a tape.
+            guard tape(at: point) == nil else { return nil }
             let placed = parent.formulas.filter { $0.ink != nil }
             if let formula = placed.first(where: { $0.id == parent.selected }), let frame = formula.layout?.frame {
                 let corner = SelectionOutline.frame(around: frame)
@@ -307,6 +336,7 @@ struct NoteCanvas: UIViewRepresentable {
                 return
             }
             pick([])
+            if let tape = tape(at: point) { return touch(tape) }
             let formula = text(at: point)?.formula
             if isLassoing, formula == nil, UIPasteboard.general.contains(pasteboardTypes: [Self.inkType]) {
                 pastePoint = point
@@ -425,13 +455,88 @@ struct NoteCanvas: UIViewRepresentable {
             // With the text tool the Pencil writes text, so only a finger moves texts.
             let types: [UITouch.TouchType] = isTyping ? [.direct, .indirectPointer] : [.direct, .indirectPointer, .pencil]
             pan.allowedTouchTypes = types.map { NSNumber(value: $0.rawValue) }
+            hold.allowedTouchTypes = lasso.allowedTouchTypes
+            hold.isEnabled = editing == nil && parent.tools.tool is PKInkingTool
             (layer.superview as? PKCanvasView)?.drawingGestureRecognizer.isEnabled =
                 editing == nil && !isTyping && !isPicking
         }
 
-        // MARK: Handwriting picked with the lasso
+        /// Replaces the stroke that is being drawn when it looks like a shape.
+        private func straighten(_ points: [CGPoint]) {
+            guard let canvas = layer.superview as? PKCanvasView, let tool = parent.tools.tool as? PKInkingTool,
+                  let shape = cleanShape(points) else { return }
+            // Drops the unfinished stroke.
+            canvas.drawingGestureRecognizer.isEnabled = false
+            canvas.drawingGestureRecognizer.isEnabled = true
+            change(canvas.drawing.appending(PKDrawing(strokes: [shape.stroke(with: tool)])))
+        }
+
+        // MARK: Tapes
+
+        private func tape(at point: CGPoint) -> Tape? { parent.tapes?.last { $0.frame.contains(point) } }
+
+        /// Shows what is below or covers it again. The eraser takes the tape off.
+        private func touch(_ tape: Tape) {
+            guard let index = parent.tapes?.firstIndex(where: { $0.id == tape.id }) else { return }
+            if parent.tools.kind == .eraser {
+                parent.tapes?.remove(at: index)
+            } else {
+                parent.tapes?[index].isHiding.toggle()
+            }
+            showTapes()
+        }
+
+        /// Puts a tape on the area of the drag.
+        private func placeTape() {
+            let (point, distance) = (lasso.location(in: layer), lasso.translation(in: layer))
+            let start = CGPoint(x: point.x - distance.x, y: point.y - distance.y)
+            let area = lassoShape([start, point], isRectangle: true).bounds
+                .intersection(CGRect(origin: .zero, size: parent.pageSize))
+            if lasso.state == .began || lasso.state == .changed {
+                showLine(UIBezierPath(rect: area.isNull ? .zero : area))
+                return
+            }
+            pick([])
+            // Smaller than that was a slip.
+            guard lasso.state == .ended, area.width >= 10, area.height >= 10 else { return }
+            parent.tapes = (parent.tapes ?? []) + [Tape(frame: area)]
+            showTapes()
+        }
+
+        func showTapes() {
+            let tapes = parent.tapes ?? []
+            guard tapeViews.map({ $0.tape }) != tapes else { return }
+            tapeViews.forEach { $0.removeFromSuperview() }
+            tapeViews = tapes.map { TapeView(tape: $0) }
+            tapeViews.forEach { layer.addSubview($0) }
+        }
+
+        /// Marks what a search found.
+        func showMarks() {
+            for (index, mark) in markLayers.enumerated() {
+                let path = CGMutablePath()
+                for (position, place) in parent.marks.enumerated() where (position == parent.currentMark) == (index == 1) {
+                    path.addRect(place.insetBy(dx: -4, dy: -4))
+                }
+                mark.path = path
+            }
+        }
+
+        // MARK: Handwriting and texts picked with the lasso
 
         private static let inkType = PKAppleDrawingTypeIdentifier as String
+        private static let textsType = "com.example.ChemNote.texts"
+
+        private var hasPicked: Bool { picked.map { !$0.strokes.isEmpty || !$0.texts.isEmpty } ?? false }
+
+        private var pickedTexts: [Formula] {
+            parent.formulas.filter { picked?.texts.contains($0.id) == true && $0.ink != nil }
+        }
+
+        private func isOnPickedHandle(_ point: CGPoint) -> Bool {
+            guard hasPicked, let area = picked?.area else { return false }
+            return hypot(point.x - area.maxX, point.y - area.maxY) <= 22 / layer.transform.a
+        }
 
         private var pickedInk: PKDrawing? {
             picked.map { picked in PKDrawing(strokes: picked.strokes.map { picked.drawing.strokes[$0] }) }
@@ -443,19 +548,27 @@ struct NoteCanvas: UIViewRepresentable {
             return PKDrawing(strokes: picked.drawing.strokes.enumerated().filter { !strokes.contains($0.offset) }.map(\.element))
         }
 
-        /// Marks the strokes at these positions, without any the captured area, or else nothing.
-        private func pick(_ strokes: [Int], capture: CGRect? = nil) {
+        /// Marks the strokes at these positions and the texts, without any the captured area, or else nothing.
+        private func pick(_ strokes: [Int], texts: [UUID] = [], capture: CGRect? = nil) {
             quote = nil
-            guard let canvas = layer.superview as? PKCanvasView, !strokes.isEmpty || capture != nil else {
-                picked = nil
-                lassoLine.path = nil
+            picked = nil
+            lassoLine.path = nil
+            pickedOutline.removeFromSuperview()
+            guard let canvas = layer.superview as? PKCanvasView else { return }
+            let drawing = canvas.drawing
+            var area = strokes.reduce(CGRect.null) { $0.union(drawing.strokes[$1].renderBounds) }
+            for text in parent.formulas where texts.contains(text.id) { area = area.union(text.layout?.frame ?? .null) }
+            if !area.isNull {
+                area = area.insetBy(dx: -12, dy: -12)
+                pickedOutline.frame = area
+                layer.addSubview(pickedOutline)
+            } else if let capture {
+                area = capture
+                showLine(UIBezierPath(roundedRect: area, cornerRadius: 6))
+            } else {
                 return
             }
-            let drawing = canvas.drawing
-            let ink = strokes.reduce(CGRect.null) { $0.union(drawing.strokes[$1].renderBounds) }
-            let area = strokes.isEmpty ? capture ?? .zero : ink.insetBy(dx: -12, dy: -12)
-            picked = (strokes, area, capture ?? area, drawing)
-            showLine(UIBezierPath(roundedRect: area, cornerRadius: 6))
+            picked = (strokes, texts, area, capture ?? area, drawing)
         }
 
         private func showLine(_ path: UIBezierPath) {
@@ -492,15 +605,23 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         @objc private func lassoMoved() {
+            if isTaping { return placeTape() }
             if !isLassoing { return selectText() }
             let point = lasso.location(in: layer)
             var distance = lasso.translation(in: layer)
             if lasso.state == .began {
                 menu.dismissMenu()
                 let start = CGPoint(x: point.x - distance.x, y: point.y - distance.y)
-                if let picked, !picked.strokes.isEmpty, picked.area.contains(start), let ink = pickedInk {
-                    let view = UIImageView(image: ink.ink(in: picked.area, scale: 2))
+                resizesPicked = isOnPickedHandle(start)
+                if let picked, hasPicked, resizesPicked || picked.area.contains(start), let ink = pickedInk {
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 2
+                    let view = UIImageView(image: UIGraphicsImageRenderer(bounds: picked.area, format: format).image { _ in
+                        ink.ink(in: picked.area, scale: 2).draw(in: picked.area)
+                        pickedTexts.forEach { $0.draw() }
+                    })
                     view.frame = picked.area
+                    view.layer.zPosition = 3
                     layer.addSubview(view)
                     ghost = view
                 } else {
@@ -508,12 +629,22 @@ struct NoteCanvas: UIViewRepresentable {
                     lassoPoints = [start]
                 }
             }
+            var (transform, scale) = (CGAffineTransform.identity, CGFloat(1))
             if let picked, let ghost {
-                // The middle stays on the page, so it can always be grabbed again.
-                distance.x = min(max(distance.x, -picked.area.midX), parent.pageSize.width - picked.area.midX)
-                distance.y = min(max(distance.y, -picked.area.midY), parent.pageSize.height - picked.area.midY)
-                ghost.frame.origin = CGPoint(x: picked.area.minX + distance.x, y: picked.area.minY + distance.y)
-                showLine(UIBezierPath(roundedRect: ghost.frame, cornerRadius: 6))
+                let area = picked.area
+                if resizesPicked {
+                    // From the top left corner.
+                    scale = min(max(1 + (distance.x + distance.y) / (area.width + area.height), 0.1), 10)
+                    transform = CGAffineTransform(translationX: area.minX, y: area.minY)
+                        .scaledBy(x: scale, y: scale).translatedBy(x: -area.minX, y: -area.minY)
+                } else {
+                    // The middle stays on the page, so it can always be grabbed again.
+                    distance.x = min(max(distance.x, -area.midX), parent.pageSize.width - area.midX)
+                    distance.y = min(max(distance.y, -area.midY), parent.pageSize.height - area.midY)
+                    transform = CGAffineTransform(translationX: distance.x, y: distance.y)
+                }
+                ghost.frame = area.applying(transform)
+                pickedOutline.frame = ghost.frame
             } else if !lassoPoints.isEmpty {
                 lassoPoints.append(point)
                 showLine(lassoShape(lassoPoints, isRectangle: parent.tools.lassoIsRectangle))
@@ -524,16 +655,23 @@ struct NoteCanvas: UIViewRepresentable {
             ghost = nil
             lassoPoints = []
             guard lasso.state == .ended, let canvas = layer.superview as? PKCanvasView else {
-                pick(picked?.strokes ?? [], capture: picked?.capture)
+                pick(picked?.strokes ?? [], texts: picked?.texts ?? [], capture: picked?.capture)
                 return
             }
             if isMoving, let ink = pickedInk, let rest = inkBesidePicked {
-                add(ink.transformed(using: CGAffineTransform(translationX: distance.x, y: distance.y)), to: rest)
+                var texts = pickedTexts
+                for index in texts.indices { texts[index].transformText(by: transform, scale: scale) }
+                add(ink.transformed(using: transform), texts, to: rest)
             } else {
                 let shape = lassoShape(points, isRectangle: parent.tools.lassoIsRectangle)
                 let area = shape.bounds.intersection(CGRect(origin: .zero, size: parent.pageSize))
                 // Smaller than that was a slip, not an area.
-                pick(canvas.drawing.strokes(inside: shape), capture: area.width >= 10 && area.height >= 10 ? area : nil)
+                let texts = parent.formulas.filter { text in
+                    text.layout.map { shape.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) } == true
+                }
+                pick(
+                    canvas.drawing.strokes(inside: shape), texts: texts.map(\.id),
+                    capture: area.width >= 10 && area.height >= 10 ? area : nil)
             }
             if let picked { showMenu(at: CGPoint(x: picked.area.midX, y: picked.area.minY)) }
         }
@@ -545,10 +683,18 @@ struct NoteCanvas: UIViewRepresentable {
                 }
             }
             func copy(_ ink: PKDrawing) {
-                UIPasteboard.general.setData(ink.dataRepresentation(), forPasteboardType: Self.inkType)
+                var item: [String: Any] = [Self.inkType: ink.dataRepresentation()]
+                let texts = pickedTexts.compactMap(\.copy)
+                if !texts.isEmpty {
+                    item[Self.textsType] = try? JSONEncoder().encode(texts)
+                    // For other apps.
+                    item[UTType.utf8PlainText.identifier] = texts.map(\.text).joined(separator: "\n")
+                }
+                UIPasteboard.general.setItems([item])
             }
             func remove() {
-                if let rest = inkBesidePicked { change(rest) }
+                let texts = pickedTexts.map { ($0.id, nil as Formula?) }
+                if let rest = inkBesidePicked { change(rest, texts: Dictionary(uniqueKeysWithValues: texts)) }
             }
             let captures = [
                 item("캡처 복사") { [weak self] _ in
@@ -556,19 +702,20 @@ struct NoteCanvas: UIViewRepresentable {
                 },
                 item("캡처 공유") { [weak self] _ in self?.shareCapture() }
             ]
-            if picked?.strokes.isEmpty == true { return UIMenu(children: captures) }
+            if !hasPicked { return UIMenu(children: captures) }
+            let convert = item("변환") { [weak self] in self?.parent.onConvert($0) }
             // Short enough to show everything at once.
-            return UIMenu(children: [
-                item("변환") { [weak self] in self?.parent.onConvert($0) },
+            let others: [UIMenuElement] = [
                 UIMenu(title: "캡처", children: captures),
                 item("잘라내기") { copy($0); remove() },
                 item("복사") { copy($0) },
                 item("복제") { [weak self] ink in
                     guard let self, let all = picked?.drawing else { return }
-                    add(ink.transformed(using: CGAffineTransform(translationX: 30, y: 30)), to: all)
+                    add(ink, pickedTexts.compactMap(\.copy), movedBy: CGPoint(x: 30, y: 30), to: all)
                 },
                 item("삭제", .destructive) { _ in remove() }
-            ])
+            ]
+            return UIMenu(children: picked?.strokes.isEmpty == true ? others : [convert] + others)
         }
 
         private func shareCapture() {
@@ -582,27 +729,55 @@ struct NoteCanvas: UIViewRepresentable {
         private func paste() {
             guard let canvas = layer.superview as? PKCanvasView,
                   let data = UIPasteboard.general.data(forPasteboardType: Self.inkType),
-                  let ink = try? PKDrawing(data: data), !ink.strokes.isEmpty else { return }
-            add(ink.transformed(using: CGAffineTransform(
-                translationX: pastePoint.x - ink.bounds.midX, y: pastePoint.y - ink.bounds.midY)), to: canvas.drawing)
+                  let ink = try? PKDrawing(data: data) else { return }
+            let texts = UIPasteboard.general.data(forPasteboardType: Self.textsType)
+                .flatMap { try? JSONDecoder().decode([Formula].self, from: $0) } ?? []
+            let area = (ink.strokes.map(\.renderBounds) + texts.compactMap { $0.layout?.frame }).reduce(CGRect.null) { $0.union($1) }
+            guard !area.isNull else { return }
+            // Pasted twice they must still be different texts.
+            add(ink, texts.compactMap(\.copy), movedBy: CGPoint(x: pastePoint.x - area.midX, y: pastePoint.y - area.midY), to: canvas.drawing)
         }
 
-        /// Puts the ink on top of the drawing and picks it.
-        private func add(_ ink: PKDrawing, to drawing: PKDrawing) {
-            change(drawing.appending(ink))
-            pick(Array(drawing.strokes.count..<drawing.strokes.count + ink.strokes.count))
+        private func add(_ ink: PKDrawing, _ texts: [Formula], movedBy distance: CGPoint, to drawing: PKDrawing) {
+            let transform = CGAffineTransform(translationX: distance.x, y: distance.y)
+            var texts = texts
+            for index in texts.indices { texts[index].transformText(by: transform, scale: 1) }
+            add(ink.transformed(using: transform), texts, to: drawing)
         }
 
-        /// The canvas only records its own strokes for undo.
-        private func change(_ drawing: PKDrawing) {
+        /// Puts the ink on top of the drawing, adds or replaces the texts, and picks both.
+        private func add(_ ink: PKDrawing, _ texts: [Formula], to drawing: PKDrawing) {
+            change(drawing.appending(ink), texts: Dictionary(uniqueKeysWithValues: texts.map { ($0.id, $0 as Formula?) }))
+            pick(Array(drawing.strokes.count..<drawing.strokes.count + ink.strokes.count), texts: texts.map(\.id))
+        }
+
+        /// The canvas only records its own strokes for undo. Of the texts only the changed ones are given, nil removes one.
+        private func change(_ drawing: PKDrawing, texts: [UUID: Formula?] = [:]) {
             guard let canvas = layer.superview as? PKCanvasView else { return }
             let old = canvas.drawing
+            let oldTexts = Dictionary(uniqueKeysWithValues: texts.keys.map { id in
+                (id, parent.formulas.first { $0.id == id })
+            })
             canvas.undoManager?.registerUndo(withTarget: self) { coordinator in
-                MainActor.assumeIsolated { coordinator.change(old) }
+                MainActor.assumeIsolated { coordinator.change(old, texts: oldTexts) }
             }
             pick([])
             canvas.drawing = drawing
             parent.drawing = drawing
+            guard !texts.isEmpty else { return }
+            var formulas = parent.formulas
+            for (id, text) in texts {
+                let index = formulas.firstIndex { $0.id == id }
+                if let index, let text {
+                    formulas[index] = text
+                } else if let index {
+                    formulas.remove(at: index)
+                } else if let text {
+                    formulas.append(text)
+                }
+            }
+            parent.formulas = formulas
+            showTexts()
         }
 
         // MARK: Handwriting turned into text by the system (Scribble)
@@ -754,6 +929,31 @@ struct NoteCanvas: UIViewRepresentable {
             canvas.becomeFirstResponder()
         }
     }
+}
+
+/// Covers the page, or shows with a dashed line where it can be covered again.
+final class TapeView: UIView {
+    let tape: Tape
+
+    init(tape: Tape) {
+        self.tape = tape
+        super.init(frame: tape.frame)
+        isUserInteractionEnabled = false
+        // Above the texts, which are added later.
+        layer.zPosition = 1
+        backgroundColor = tape.isHiding ? Tape.color : Tape.color.withAlphaComponent(0.12)
+        let edge = CAShapeLayer()
+        edge.path = UIBezierPath(rect: bounds.insetBy(dx: 1, dy: 1)).cgPath
+        edge.fillColor = nil
+        edge.strokeColor = UIColor(red: 0.80, green: 0.58, blue: 0.20, alpha: 1).cgColor
+        edge.lineWidth = 1.5
+        if !tape.isHiding { edge.lineDashPattern = [6, 4] }
+        layer.addSublayer(edge)
+        isAccessibilityElement = true
+        accessibilityLabel = tape.isHiding ? "가림 테이프, 가려짐" : "가림 테이프, 보임"
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
 }
 
 /// The area inside a lasso, or the box between the ends of the drag.

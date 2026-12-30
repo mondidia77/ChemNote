@@ -51,6 +51,21 @@ struct Formula: Codable, Identifiable {
         return (CGRect(origin: corner, size: fitted), size)
     }
 
+    /// Moves and resizes it together with other things. `scale` is how much the transform enlarges.
+    mutating func transformText(by transform: CGAffineTransform, scale: CGFloat) {
+        guard let corner = layout?.frame.origin else { return }
+        scaleText(by: scale)
+        origin = corner.applying(transform)
+    }
+
+    /// A text of its own at the same place, without the handwriting that the first one can bring back.
+    var copy: Formula? {
+        guard let layout else { return nil }
+        return Formula(
+            text: text, ink: PKDrawing(), origin: layout.frame.origin, fontSize: layout.fontSize, fontName: fontName,
+            wrapWidth: wrapWidth)
+    }
+
     mutating func moveText(by distance: CGSize, on page: CGSize) {
         guard let frame = layout?.frame else { return }
         // Keeps a corner of the text on the page, so it can always be grabbed again.
@@ -69,6 +84,13 @@ struct Formula: Codable, Identifiable {
         // Keeps the line breaks.
         wrapWidth = wrapWidth.map { $0 * size / layout.fontSize }
     }
+}
+
+/// Covers a part of the page, to remember what is below.
+struct Tape: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var frame: CGRect
+    var isHiding = true
 }
 
 /// The single long page of notes made before there were pages.
@@ -90,6 +112,8 @@ struct Note: Codable, Identifiable {
     var pdfOrder: [Int]?
     /// Nil outside of all folders.
     var folder: UUID?
+    /// Nil in notes made before there were tapes.
+    var tapes: [Tape]?
 
     var size: CGSize {
         if let pdfSize { return pdfSize }
@@ -137,6 +161,11 @@ struct Note: Codable, Identifiable {
                 formulas[index].ink = formulas[index].ink?.transformed(using: down(distance))
             }
         }
+        tapes = tapes?.map { tape in
+            var tape = tape
+            tape.frame.origin.y += shifts[page(at: tape.frame.midY)]
+            return tape
+        }
         if pdfSize != nil {
             let old = pdfOrder ?? Array(frames.indices)
             pdfOrder = order.map { old[$0] }
@@ -149,10 +178,14 @@ struct Note: Codable, Identifiable {
         let top = size.height - Paper.pageHeight
         return !drawing.strokes.contains { $0.renderBounds.maxY > top }
             && !formulas.contains { max($0.layout?.frame.maxY ?? 0, $0.area?.maxY ?? 0) > top }
+            && !(tapes ?? []).contains { $0.frame.maxY > top }
     }
 
     /// Kept outside the JSON file, which is rewritten after every stroke.
     var pdfURL: URL { .documentsDirectory.appending(path: "\(id.uuidString).pdf") }
+
+    /// The handwriting as it was read for the search. The system may delete it.
+    var linesURL: URL { .cachesDirectory.appending(path: "\(id.uuidString).lines") }
 
     /// Swaps the handwriting for the text. The strokes are kept so they can be restored.
     mutating func placeText(_ id: UUID) {
@@ -290,6 +323,7 @@ final class NoteStore {
         do {
             try FileManager.default.removeItem(at: url(note))
             if note.pdfSize != nil { try? FileManager.default.removeItem(at: note.pdfURL) }
+            try? FileManager.default.removeItem(at: note.linesURL)
             notes.removeAll { $0.id == note.id }
         } catch {
             self.error = error.localizedDescription

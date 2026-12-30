@@ -1,6 +1,20 @@
 import PencilKit
 import SwiftUI
 
+extension Tape {
+    static let color = UIColor(red: 0.98, green: 0.80, blue: 0.45, alpha: 1)
+}
+
+extension Formula {
+    /// Draws the text at its place on the page.
+    func draw() {
+        guard let layout else { return }
+        (text as NSString).draw(
+            with: layout.frame, options: .usesLineFragmentOrigin,
+            attributes: [.font: font(size: layout.fontSize), .foregroundColor: UIColor.black], context: nil)
+    }
+}
+
 extension Note {
     /// Draws a page or a part of the note as it looks in the editor, with its corner at the origin of the current context.
     private func draw(_ frame: CGRect, of pdf: PDFPages?, in context: CGContext, inkScale: CGFloat) {
@@ -18,10 +32,10 @@ extension Note {
         }
         for formula in formulas {
             guard let layout = formula.layout, layout.frame.intersects(frame) else { continue }
-            (formula.text as NSString).draw(
-                with: layout.frame, options: .usesLineFragmentOrigin,
-                attributes: [.font: formula.font(size: layout.fontSize), .foregroundColor: UIColor.black], context: nil)
+            formula.draw()
         }
+        context.setFillColor(Tape.color.cgColor)
+        for tape in tapes ?? [] where tape.isHiding { context.fill(tape.frame) }
     }
 
     private var pdf: PDFPages? { pdfSize == nil ? nil : PDFPages(url: pdfURL, order: pdfOrder) }

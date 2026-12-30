@@ -1,5 +1,12 @@
 import PDFKit
 
+extension String {
+    /// The same for H₂O and h2o, whatever the case, the spaces and the kind of digits.
+    var searchKey: String {
+        precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
+    }
+}
+
 /// The pages of an imported PDF, stacked from top to bottom and scaled to the width of a note.
 final class PDFPages {
     let size: CGSize
@@ -38,17 +45,35 @@ final class PDFPages {
     func text(from start: CGPoint, to end: CGPoint) -> (text: String, lines: [CGRect])? {
         guard let position = pages.firstIndex(where: { $0.frame.contains(start) }),
               let page = document?.page(at: order?[position] ?? position) else { return nil }
-        let (source, size, frame) = pages[position]
-        // The same steps as in `draw`.
-        let toNote = source
-            .getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true)
-            .concatenating(CGAffineTransform(
-                a: frame.width / size.width, b: 0, c: 0, d: -frame.height / size.height, tx: frame.minX, ty: frame.maxY))
+        let frame = pages[position].frame
+        let toNote = transform(at: position)
         let toPDF = toNote.inverted()
         let end = CGPoint(x: min(max(end.x, frame.minX), frame.maxX), y: min(max(end.y, frame.minY), frame.maxY))
         guard let selection = page.selection(from: start.applying(toPDF), to: end.applying(toPDF)),
               let text = selection.string, !text.allSatisfy(\.isWhitespace) else { return nil }
         return (text, selection.selectionsByLine().map { $0.bounds(for: page).applying(toNote) })
+    }
+
+    /// From the coordinates of a page to those of the note, with the same steps as in `draw`.
+    private func transform(at position: Int) -> CGAffineTransform {
+        let (source, size, frame) = pages[position]
+        return source
+            .getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true)
+            .concatenating(CGAffineTransform(
+                a: frame.width / size.width, b: 0, c: 0, d: -frame.height / size.height, tx: frame.minX, ty: frame.maxY))
+    }
+
+    /// The lines that contain the words.
+    func find(_ words: String) -> [CGRect] {
+        let key = words.searchKey
+        return pages.indices.flatMap { position -> [CGRect] in
+            guard let page = document?.page(at: order?[position] ?? position), page.string?.searchKey.contains(key) == true,
+                  let all = page.selection(for: NSRange(location: 0, length: page.numberOfCharacters)) else { return [] }
+            let toNote = transform(at: position)
+            return all.selectionsByLine()
+                .filter { $0.string?.searchKey.contains(key) == true }
+                .map { $0.bounds(for: page).applying(toNote) }
+        }
     }
 
     func draw(_ rect: CGRect, in context: CGContext) {

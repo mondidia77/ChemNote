@@ -4,7 +4,7 @@ import PencilKit
 /// The chosen writing tool. Kept for the next note and the next launch.
 struct ToolSettings: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case pen, highlighter, eraser, lasso, text, select
+        case pen, highlighter, eraser, lasso, text, tape, select
 
         var name: String {
             switch self {
@@ -13,6 +13,7 @@ struct ToolSettings: Codable, Equatable {
             case .eraser: "지우개"
             case .lasso: "올가미"
             case .text: "텍스트"
+            case .tape: "가림 테이프"
             case .select: "PDF 텍스트 선택"
             }
         }
@@ -24,6 +25,7 @@ struct ToolSettings: Codable, Equatable {
             case .eraser: "eraser"
             case .lasso: "lasso"
             case .text: "character.cursor.ibeam"
+            case .tape: "eye.slash"
             case .select: "text.viewfinder"
             }
         }
@@ -90,7 +92,7 @@ struct ToolSettings: Codable, Equatable {
                 inkType, color: UIColor(Color(hex: color)).withAlphaComponent(kind == .highlighter ? 0.4 : 1), width: points)
         case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.bitmap, width: 24)
         // The canvas does not draw with these.
-        case .lasso, .text, .select: PKLassoTool()
+        case .lasso, .text, .tape, .select: PKLassoTool()
         }
     }
 
@@ -132,6 +134,7 @@ struct ToolBar: View {
     @Binding var settings: ToolSettings
     let ref: CanvasRef
     let isPDF: Bool
+    @Binding var tapes: [Tape]?
     @State private var showingOptions = false
 
     var body: some View {
@@ -160,6 +163,10 @@ struct ToolBar: View {
                     hint("감싸면 변환·캡처·복사 메뉴가 나옵니다. 올가미를 한 번 더 누르면 모양을 고릅니다.")
                 case .text:
                     EmptyView()
+                case .tape:
+                    Button("모두 가리기") { hideTapes(true) }.disabled(tapes?.contains { !$0.isHiding } != true)
+                    Button("모두 보기") { hideTapes(false) }.disabled(tapes?.contains(where: \.isHiding) != true)
+                    hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 누르면 떼어집니다.")
                 case .select:
                     hint("PDF 글자 위를 끌면 복사할 수 있습니다. 스캔한 PDF에는 글자가 없습니다.")
                 }
@@ -169,6 +176,10 @@ struct ToolBar: View {
         }
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func hideTapes(_ isHiding: Bool) {
+        tapes = tapes?.map { Tape(id: $0.id, frame: $0.frame, isHiding: isHiding) }
     }
 
     private func hint(_ text: String) -> some View {
