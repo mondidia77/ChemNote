@@ -441,6 +441,92 @@ final class ChemNoteTests: XCTestCase {
         }
     }
 
+    func testJoinsLinesToCornersAndFindsShapes() throws {
+        let page = CGSize(width: 1000, height: 1000)
+        let tool = PKInkingTool(.pen, color: .black, width: 3)
+        let shapes = [
+            ShapeKind.rectangle.shapes(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 300, y: 200)),
+            ShapeKind.benzene.shapes(at: CGPoint(x: 600, y: 600), size: 200, on: page)
+        ].flatMap { $0 }
+        let handwriting = PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: (0..<40).map {
+            PKStrokePoint(
+                location: CGPoint(x: 100 + CGFloat($0) * 5, y: 800), timeOffset: Double($0) / 240, size: CGSize(width: 3, height: 3),
+                opacity: 1, force: 1, azimuth: 0, altitude: 1)
+        }, creationDate: Date()))
+        // Also after it was saved.
+        let drawing = try PKDrawing(data: PKDrawing(strokes: shapes.map { $0.stroke(with: tool) } + [handwriting]).dataRepresentation())
+        XCTAssertEqual(drawing.strokes.map(\.isShape), [true, true, true, false])
+
+        // On a line, inside, and both parts of benzene, but not beside them or on handwriting.
+        XCTAssertEqual(drawing.shape(at: CGPoint(x: 200, y: 105), within: 10), [0])
+        XCTAssertEqual(drawing.shape(at: CGPoint(x: 200, y: 150), within: 10), [0])
+        XCTAssertEqual(drawing.shape(at: CGPoint(x: 600, y: 600), within: 10), [1, 2])
+        XCTAssertEqual(drawing.shape(at: CGPoint(x: 400, y: 150), within: 10), [])
+        XCTAssertEqual(drawing.shape(at: CGPoint(x: 200, y: 800), within: 10), [])
+
+        let vertices = drawing.vertices
+        for corner in shapes[0].points + shapes[1].points {
+            XCTAssertTrue(vertices.contains { hypot($0.x - corner.x, $0.y - corner.y) < 0.5 }, "\(corner)")
+        }
+        // Both ends jump to corners, even when that is not quite level. Far from them the line stays level.
+        func line(_ start: CGPoint, _ end: CGPoint) -> [CGPoint] {
+            ShapeKind.line.shapes(from: start, to: end)[0].snapped(to: vertices, within: 16).points
+        }
+        let joined = line(CGPoint(x: 308, y: 195), CGPoint(x: 595, y: 510))
+        XCTAssertEqual(joined[0].x, 300, accuracy: 0.5)
+        XCTAssertEqual(joined[0].y, 200, accuracy: 0.5)
+        XCTAssertEqual(joined[1].x, 600, accuracy: 0.5)
+        XCTAssertEqual(joined[1].y, 500, accuracy: 0.5)
+        let level = line(CGPoint(x: 305, y: 105), CGPoint(x: 700, y: 110))
+        XCTAssertEqual(level[0].x, 300, accuracy: 0.5)
+        XCTAssertEqual(level[0].y, level[1].y, accuracy: 0.01)
+        XCTAssertEqual(line(CGPoint(x: 400, y: 300), CGPoint(x: 700, y: 400)), [CGPoint(x: 400, y: 300), CGPoint(x: 700, y: 400)])
+
+        // Twice the size with a line of the same width.
+        let box = drawing.strokes[0]
+        let larger = box.resized(by: CGAffineTransform(scaleX: 2, y: 2))
+        XCTAssertTrue(larger.isShape)
+        XCTAssertEqual(larger.renderBounds.width, 400, accuracy: 15)
+        XCTAssertEqual(try XCTUnwrap(larger.path.first).size.width, try XCTUnwrap(box.path.first).size.width, accuracy: 0.1)
+    }
+
+    func testMakesShapesToPlace() throws {
+        let page = CGSize(width: 600, height: 800)
+        for kind in ShapeKind.allCases {
+            // Near a corner of the page it still fits.
+            for point in [CGPoint(x: 300, y: 400), .zero, CGPoint(x: 600, y: 800)] {
+                for shape in kind.shapes(at: point, size: 120, on: page) {
+                    for corner in shape.points {
+                        XCTAssertTrue(CGRect(origin: .zero, size: page).insetBy(dx: -0.01, dy: -0.01).contains(corner), kind.name)
+                    }
+                }
+            }
+        }
+        let corners: [ShapeKind: Int] = [.triangle: 3, .pentagon: 5, .hexagon: 6, .benzene: 6]
+        for (kind, count) in corners {
+            let points = try XCTUnwrap(kind.shapes(from: .zero, to: CGPoint(x: 200, y: 160)).first).points
+            let sides = zip(points, points.dropFirst()).map { hypot($0.x - $1.x, $0.y - $1.y) }
+            XCTAssertEqual(sides.count, count)
+            XCTAssertEqual(try XCTUnwrap(sides.min()), try XCTUnwrap(sides.max()), accuracy: 0.01)
+        }
+        let box = ShapeKind.rectangle.shapes(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 210, y: 60))[0].points
+        XCTAssertEqual(box[2], CGPoint(x: 210, y: 60))
+
+        // Every pen shows them, also at its thinnest.
+        for pen in ToolSettings.pens {
+            let tool = PKInkingTool(pen.type, color: .black, width: pen.type.validWidthRange.lowerBound)
+            let ink = PKDrawing(strokes: ShapeKind.line.shapes(at: CGPoint(x: 60, y: 20), size: 100, on: page).map { $0.stroke(with: tool) })
+            let picture = try XCTUnwrap(ink.image(from: CGRect(x: 0, y: 0, width: 120, height: 40), scale: 2).cgImage)
+            var bytes = [UInt8](repeating: 0, count: 240 * 80 * 4)
+            let context = try XCTUnwrap(CGContext(
+                data: &bytes, width: 240, height: 80, bitsPerComponent: 8, bytesPerRow: 960,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: 240, height: 80))
+            let shown = stride(from: 3, to: bytes.count, by: 4).filter { bytes[$0] > 60 }.count
+            XCTAssertGreaterThan(shown, 100, pen.name)
+        }
+    }
+
     private final class FakeTouch: UITouch {
         let kind: UITouch.TouchType
         var place: CGPoint
@@ -530,6 +616,11 @@ final class ChemNoteTests: XCTestCase {
             coordinator.canvasViewDidBeginUsingTool(canvas)
             // Touches that report another place than the ink must not move the shape there.
             if noticed { XCTAssertTrue(hold.onHold(places.map { CGPoint(x: $0.x + 500, y: $0.y + 900) })) }
+            if noticed {
+                // Hides the ink that the canvas draws below the shape.
+                let layers = canvas.subviews.compactMap { $0 as? TextLayer }.first?.layer.sublayers ?? []
+                XCTAssertTrue(layers.contains { $0.zPosition == -1 && $0.contents != nil })
+            }
             if let dragged { hold.onMove(CGPoint(x: dragged.x + 500, y: dragged.y + 900)) }
             let points = (places + (dragged.map { [$0] } ?? [])).enumerated().map { index, place in
                 PKStrokePoint(
@@ -542,6 +633,9 @@ final class ChemNoteTests: XCTestCase {
                 path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSinceNow: -0.3 - rest))))
             coordinator.canvasViewDrawingDidChange(canvas)
             RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        }
+        func isCovered() -> Bool {
+            canvas.subviews.compactMap { $0 as? TextLayer }.first?.layer.sublayers?.contains { $0.zPosition == -1 } == true
         }
         func drops() -> [CGFloat] {
             canvas.drawing.strokes.map { abs(($0.path.last?.location.y ?? 0) - ($0.path.first?.location.y ?? 0)) }
@@ -561,6 +655,7 @@ final class ChemNoteTests: XCTestCase {
         }
         canvas.undoManager?.undo()
         XCTAssertEqual(drops().map { $0 > 5 }, [true, false, true])
+        XCTAssertFalse(isCovered())
         // Held, then dragged to another length, nearly upright.
         draw(rest: 0, noticed: true, dragged: CGPoint(x: 110, y: 500))
         let path = try XCTUnwrap(canvas.drawing.strokes.last?.path)
@@ -654,6 +749,31 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(found.first).minY, 2016)
     }
 
+    func testReadsTheTableOfContents() throws {
+        // Written by hand, so that this only tests reading and not how PDFKit writes an outline.
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+            "<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>",
+            "<< /Title (Direct) /Parent 5 0 R /Next 7 0 R /Dest [3 0 R /XYZ 0 200 0] >>",
+            "<< /Title (Action) /Parent 5 0 R /Prev 6 0 R /A << /S /GoTo /D [4 0 R /XYZ 0 200 0] >> >>"
+        ]
+        var text = "%PDF-1.4\n"
+        var table = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
+        for (index, object) in objects.enumerated() {
+            table += String(format: "%010d 00000 n \n", text.utf8.count)
+            text += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let start = text.utf8.count
+        text += table + "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(start)\n%%EOF\n"
+        let file = URL.temporaryDirectory.appending(path: "Outline.pdf")
+        try Data(text.utf8).write(to: file)
+        XCTAssertEqual(outline(of: file).map(\.title), ["Direct", "Action"])
+        XCTAssertEqual(outline(of: file).map(\.page), [0, 1])
+    }
+
     func testReaderShowsThePDFWithItsWriting() throws {
         let source = URL.temporaryDirectory.appending(path: "Reader source.pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: source) { context in
@@ -662,19 +782,12 @@ final class ChemNoteTests: XCTestCase {
                 (word as NSString).draw(at: CGPoint(x: 100, y: 100), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
             }
         }
-        // As in PDFs of other apps: a turned page, one that shows only a part, and a table of contents.
+        // As in PDFs of other apps: a turned page, and one that shows only a part.
         let made = try XCTUnwrap(PDFDocument(url: source))
         made.page(at: 1)?.rotation = 90
         made.page(at: 2)?.setBounds(CGRect(x: 50, y: 300, width: 600, height: 650), for: .cropBox)
-        let (root, chapter) = (PDFOutline(), PDFOutline())
-        chapter.label = "Chapter"
-        chapter.destination = PDFDestination(page: try XCTUnwrap(made.page(at: 1)), at: .zero)
-        root.insertChild(chapter, at: 0)
-        made.outlineRoot = root
         let file = URL.temporaryDirectory.appending(path: "Reader.pdf")
         XCTAssertTrue(made.write(to: file))
-        XCTAssertEqual(outline(of: file).map(\.title), ["Chapter"])
-        XCTAssertEqual(outline(of: file).map(\.page), [1])
 
         let store = NoteStore()
         let id = try XCTUnwrap(store.importPDF(file))

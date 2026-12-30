@@ -547,6 +547,57 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(UIPasteboard.general.hasStrings)
     }
 
+    func testPlacesShapesByTouch() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note(title: "Shapes")), as: UTF8.self)
+        // A finger places shapes also when only the Pencil writes.
+        app.launchArguments = ["-fingerDraws", "<false/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["note"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 5))
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let corner = page.coordinate(withNormalizedOffset: .zero)
+        func place(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { corner.withOffset(CGVector(dx: x, dy: y)) }
+        let tool = app.buttons["도형"].firstMatch
+        if !tool.isSelected { tool.tap() }
+        for (index, name) in ["정육각형", "벤젠", "화살표", "사각형"].enumerated() {
+            tool.tap()
+            let kind = app.buttons[name].firstMatch
+            XCTAssertTrue(kind.waitForExistence(timeout: 5))
+            if index == 0 { shoot("p1 kinds") }
+            kind.tap()
+            sleep(1)
+            place(150 + CGFloat(index) * 200, 200).tap()
+            sleep(1)
+        }
+        // The last one is picked: make it larger, then move it.
+        place(822, 272).press(forDuration: 0.1, thenDragTo: place(900, 350))
+        shoot("p2 placed and enlarged")
+        place(800, 230).press(forDuration: 0.1, thenDragTo: place(400, 450))
+        shoot("p3 moved")
+        place(400, 450).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["캡처"].firstMatch.waitForExistence(timeout: 5))
+        shoot("p4 menu")
+        // While writing with the Pencil a finger picks a shape by touching it.
+        place(1000, 550).tap()
+        app.buttons["펜"].firstMatch.tap()
+        sleep(1)
+        place(150, 200).tap()
+        shoot("p5 picked with the pen")
+        place(222, 272).press(forDuration: 0.1, thenDragTo: place(290, 340))
+        shoot("p6 enlarged with the pen")
+        place(1000, 550).tap()
+        shoot("p7 let go")
+    }
+
     func testStraightensOnShortAndLongPDFs() throws {
         for count in [1, 150] {
             let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in

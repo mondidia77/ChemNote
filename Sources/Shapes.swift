@@ -6,13 +6,15 @@ struct CleanShape {
     var points: [CGPoint]
     /// Sharp corners at the points, or a smooth curve through them.
     var hasCorners = true
+    /// Where the end of a line or the tip of an arrow was drawn, before it was made level.
+    var aim: CGPoint?
 
     /// The shape after the tip, which rested at `held`, was dragged to `tip`. Nil when nothing would be left of it.
     /// The end of a line or arrow follows the tip, and anything else keeps its proportions.
     func resized(from held: CGPoint, to tip: CGPoint) -> CleanShape? {
         let start = points[0]
         if points.count == 2 {
-            return distance(start, tip) < 10 ? nil : CleanShape(points: [start, level(from: start, to: tip)])
+            return distance(start, tip) < 10 ? nil : CleanShape(lineFrom: start, to: tip)
         }
         if points.count == 5, points[1] == points[3] {
             // It was held at the end of the head, not at its tip.
@@ -31,7 +33,21 @@ struct CleanShape {
     }
 
     func applying(_ transform: CGAffineTransform) -> CleanShape {
-        CleanShape(points: points.map { $0.applying(transform) }, hasCorners: hasCorners)
+        CleanShape(points: points.map { $0.applying(transform) }, hasCorners: hasCorners, aim: aim?.applying(transform))
+    }
+
+    /// A line or arrow whose ends are moved to the corners of other shapes that are near.
+    func snapped(to vertices: [CGPoint], within radius: CGFloat) -> CleanShape {
+        guard let aim else { return self }
+        func near(_ point: CGPoint) -> CGPoint? {
+            vertices.min { distance($0, point) < distance($1, point) }.flatMap { distance($0, point) <= radius ? $0 : nil }
+        }
+        let (corner, end) = (near(points[0]), near(aim))
+        let start = corner ?? points[0]
+        guard corner != nil || end != nil, distance(start, end ?? aim) >= 10 else { return self }
+        // Joining two corners matters more than being level.
+        if points.count == 2 { return CleanShape(lineFrom: start, to: end ?? aim, isExact: end != nil) }
+        return CleanShape(arrowFrom: start, to: end ?? aim, head: distance(points[1], points[2]), isExact: end != nil)
     }
 
     /// Looks like the rough stroke when there is one, and has its coordinates. How wide and dark ink is also depends on how the pen was held.
@@ -57,7 +73,7 @@ struct CleanShape {
         let controlPoints = locations.enumerated().map { index, location in
             PKStrokePoint(
                 location: location, timeOffset: Double(index) * 0.01,
-                size: typical?.size ?? CGSize(width: tool.width, height: tool.width), opacity: typical?.opacity ?? 1,
+                size: typical?.size ?? CGSize(width: tool.strokeWidth, height: tool.strokeWidth), opacity: typical?.opacity ?? 1,
                 force: typical?.force ?? 1, azimuth: typical?.azimuth ?? 0, altitude: typical?.altitude ?? .pi / 2)
         }
         return PKStroke(
@@ -76,7 +92,7 @@ func cleanShape(_ raw: [CGPoint]) -> CleanShape? {
     if distance(first, last) < 0.15 * length(points) { return closedShape(points, box: box, size: size) }
 
     let corners = simplify(points, tolerance: 0.04 * size)
-    if corners.count == 2 { return CleanShape(points: [first, level(from: first, to: last)]) }
+    if corners.count == 2 { return CleanShape(lineFrom: first, to: last) }
     if let arrow = arrow(corners) { return arrow }
     // A curve also becomes corners, but those are blunt or far away from it.
     let isChain = corners.count <= 12
@@ -84,7 +100,7 @@ func cleanShape(_ raw: [CGPoint]) -> CleanShape? {
         && averageDistance(points, to: corners) < 0.018 * size
     if isChain { return CleanShape(points: corners) }
     // A long line drawn by hand is often a little bent.
-    return simplify(points, tolerance: 0.08 * size).count == 2 ? CleanShape(points: [first, level(from: first, to: last)]) : nil
+    return simplify(points, tolerance: 0.08 * size).count == 2 ? CleanShape(lineFrom: first, to: last) : nil
 }
 
 /// Drawn in one go: along the shaft to the tip, back along one side of the head, to the tip and along the other side.
@@ -101,13 +117,92 @@ private func arrow(_ corners: [CGPoint]) -> CleanShape? {
 }
 
 private extension CleanShape {
-    init(arrowFrom start: CGPoint, to tip: CGPoint, head: CGFloat) {
-        let end = level(from: start, to: tip)
+    init(ellipseIn box: CGRect) {
+        // Goes past the start, so that no gap stays there.
+        let points = (0..<67).map { step in
+            let angle = CGFloat(step) * 2 * .pi / 64
+            return CGPoint(x: box.midX + box.width / 2 * cos(angle), y: box.midY + box.height / 2 * sin(angle))
+        }
+        self.init(points: points, hasCorners: false)
+    }
+
+    /// With a corner at the top.
+    init(corners: Int, center: CGPoint, radius: CGFloat) {
+        self.init(points: (0...corners).map { index in
+            let angle = CGFloat(index % corners) * 2 * .pi / CGFloat(corners) - .pi / 2
+            return CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+        })
+    }
+
+    init(lineFrom start: CGPoint, to end: CGPoint, isExact: Bool = false) {
+        self.init(points: [start, isExact ? end : level(from: start, to: end)], aim: end)
+    }
+
+    init(arrowFrom start: CGPoint, to tip: CGPoint, head: CGFloat, isExact: Bool = false) {
+        let end = isExact ? tip : level(from: start, to: tip)
         let shaft = atan2(start.y - end.y, start.x - end.x)
         func side(_ angle: CGFloat) -> CGPoint {
             CGPoint(x: end.x + head * cos(shaft + angle), y: end.y + head * sin(shaft + angle))
         }
-        self.init(points: [start, end, side(0.5), end, side(-0.5)])
+        self.init(points: [start, end, side(0.5), end, side(-0.5)], aim: tip)
+    }
+}
+
+/// A shape that can be put on the page without drawing it.
+enum ShapeKind: String, Codable, CaseIterable {
+    case line, arrow, triangle, rectangle, pentagon, hexagon, circle, benzene
+
+    var name: String {
+        switch self {
+        case .line: "직선"
+        case .arrow: "화살표"
+        case .triangle: "정삼각형"
+        case .rectangle: "사각형"
+        case .pentagon: "정오각형"
+        case .hexagon: "정육각형"
+        case .circle: "원"
+        case .benzene: "벤젠"
+        }
+    }
+
+    /// What a drag between two points makes. Only a rectangle can have different sides.
+    func shapes(from start: CGPoint, to end: CGPoint) -> [CleanShape] {
+        let (width, height) = (end.x - start.x, end.y - start.y)
+        // Also gives a shape when the drag is nearly level.
+        let side = (abs(width) + abs(height)) / 2
+        let center = CGPoint(
+            x: start.x + (width < 0 ? -side : side) / 2, y: start.y + (height < 0 ? -side : side) / 2)
+        func ring(_ corners: Int) -> CleanShape { CleanShape(corners: corners, center: center, radius: side / 2) }
+        func circle(_ part: CGFloat) -> CleanShape {
+            let radius = side / 2 * part
+            return CleanShape(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius))
+        }
+        switch self {
+        case .line: return [CleanShape(lineFrom: start, to: end)]
+        case .arrow: return [CleanShape(arrowFrom: start, to: end, head: min(distance(start, end) * 0.3, 18))]
+        case .triangle: return [ring(3)]
+        case .rectangle:
+            var corner = end
+            if abs(abs(width) - abs(height)) < 0.1 * max(abs(width), abs(height)) {
+                corner = CGPoint(x: 2 * center.x - start.x, y: 2 * center.y - start.y)
+            }
+            return [CleanShape(points: [
+                start, CGPoint(x: corner.x, y: start.y), corner, CGPoint(x: start.x, y: corner.y), start
+            ])]
+        case .pentagon: return [ring(5)]
+        case .hexagon: return [ring(6)]
+        case .circle: return [circle(1)]
+        case .benzene: return [ring(6), circle(0.55)]
+        }
+    }
+
+    /// What a tap makes: `size` wide, around the point but on the page.
+    func shapes(at point: CGPoint, size: CGFloat, on page: CGSize) -> [CleanShape] {
+        let half = size / 2
+        let x = max(min(point.x, page.width - half), half)
+        let y = max(min(point.y, page.height - half), half)
+        let rise = self == .line || self == .arrow ? 0 : half
+        return shapes(from: CGPoint(x: x - half, y: y - rise), to: CGPoint(x: x + half, y: y + rise))
     }
 }
 
@@ -117,6 +212,8 @@ struct HeldShape {
     /// Where the stroke began, and where the tip rested.
     let start: CGPoint
     let held: CGPoint
+    /// The corners of the shapes that were there before.
+    let vertices: [CGPoint]
     /// Set once the tip is dragged on.
     var resized: CleanShape?
 }
@@ -152,12 +249,7 @@ private func closedShape(_ points: [CGPoint], box: CGRect, size: CGFloat) -> Cle
             width = (width + height) / 2
             height = width
         }
-        // Goes past the start, so that no gap stays there.
-        let circle = (0..<67).map { step in
-            let angle = CGFloat(step) * 2 * .pi / 64
-            return CGPoint(x: box.midX + width * cos(angle), y: box.midY + height * sin(angle))
-        }
-        return CleanShape(points: circle, hasCorners: false)
+        return CleanShape(ellipseIn: CGRect(x: box.midX - width, y: box.midY - height, width: 2 * width, height: 2 * height))
     }
     guard ringError < 0.03 * size else { return nil }
     let corners = regular(ring) ?? rectangle(ring) ?? ring
@@ -307,6 +399,76 @@ enum ShapeLog {
     }
 
     static func add(_ line: String) { lines = Array(([line] + lines).prefix(8)) }
+}
+
+// MARK: Shapes on the page
+
+extension PKInkingTool {
+    /// About how wide the points of a stroke drawn with this tool are, measured on iPadOS 27. With the width
+    /// of the tool itself the ink of some pens is too thin to see.
+    var strokeWidth: CGFloat {
+        switch inkType {
+        case .pen: max(width + 0.5, 2)
+        case .monoline: width + 2
+        case .fountainPen: width * 0.6 + 2.2
+        case .pencil: width * 0.2 + 0.7
+        default: width
+        }
+    }
+}
+
+extension PKStroke {
+    /// Whether this was made by `CleanShape`, whose points have times that no hand draws with.
+    var isShape: Bool {
+        path.count > 3 && path.enumerated().allSatisfy { abs($1.timeOffset - Double($0) * 0.01) < 0.002 }
+    }
+
+    fileprivate var places: [CGPoint] { path.map { $0.location.applying(transform) } }
+
+    /// Lines of a shape stay as thin as they were, and handwriting is enlarged as a whole.
+    func resized(by change: CGAffineTransform) -> PKStroke {
+        guard isShape, mask == nil else { return PKDrawing(strokes: [self]).transformed(using: change).strokes.first ?? self }
+        let zoom = hypot(transform.a, transform.b)
+        let points = zip(path, places).map { point, place in
+            PKStrokePoint(
+                location: place.applying(change), timeOffset: point.timeOffset,
+                size: CGSize(width: point.size.width * zoom, height: point.size.height * zoom), opacity: point.opacity,
+                force: point.force, azimuth: point.azimuth, altitude: point.altitude)
+        }
+        return PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: path.creationDate))
+    }
+}
+
+extension PKDrawing {
+    /// The corners and ends of all shapes, also where the lines of a drawn chain meet.
+    var vertices: [CGPoint] {
+        strokes.filter(\.isShape).flatMap { stroke -> [CGPoint] in
+            let places = stroke.places
+            // Corners are there more than once.
+            return zip(places, places.dropFirst()).filter { distance($0, $1) < 0.1 }.map { $0.0 }
+        }
+    }
+
+    /// Positions of the strokes of the topmost shape whose line or inside is at a point.
+    func shape(at point: CGPoint, within radius: CGFloat) -> [Int] {
+        let hit = strokes.indices.last { index in
+            let stroke = strokes[index]
+            guard stroke.renderBounds.insetBy(dx: -radius, dy: -radius).contains(point), stroke.isShape else { return false }
+            let places = stroke.places
+            if zip(places, places.dropFirst()).contains(where: { distance(point, from: $0, to: $1) <= radius }) { return true }
+            let line = CGMutablePath()
+            line.addLines(between: places)
+            return distance(places[0], places[places.count - 1]) < 0.3 * length(places) && line.contains(point)
+        }
+        guard let hit else { return [] }
+        // Benzene is a ring with a circle, made at the same time.
+        let (made, box) = (strokes[hit].path.creationDate, strokes[hit].renderBounds.insetBy(dx: -1, dy: -1))
+        return strokes.indices.filter { index in
+            let other = strokes[index].renderBounds
+            return index == hit || abs(strokes[index].path.creationDate.timeIntervalSince(made)) < 0.05
+                && (box.contains(other) || other.insetBy(dx: -1, dy: -1).contains(strokes[hit].renderBounds))
+        }
+    }
 }
 
 // MARK: Noticing the hold

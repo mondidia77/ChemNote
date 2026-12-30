@@ -178,6 +178,15 @@ struct NoteCanvas: UIViewRepresentable {
         private var drawn: (began: Date, before: Set<Date>, shape: HeldShape?, lifted: Date?)?
         /// The shape that will replace the stroke once it is finished.
         private let shapePreview = CAShapeLayer()
+        /// The page as it was before the stroke. Hides the ink that the canvas draws until the tip is lifted.
+        private let cover = CALayer()
+        /// Marks the corners that the shape being made is joined to.
+        private let cornerMark = CAShapeLayer()
+        /// Picks a shape with a finger while the Pencil writes.
+        private let shapeTap = UITapGestureRecognizer()
+        /// The corners a line can be joined to while it is dragged with the shape tool.
+        private var vertices: [CGPoint] = []
+        private var drawPage: (CGRect, CGContext) -> Void = { _, _ in }
         /// Shows where the eraser is, also while the Pencil only hovers.
         private let eraserMark = CAShapeLayer()
         private let hover = UIHoverGestureRecognizer()
@@ -209,9 +218,11 @@ struct NoteCanvas: UIViewRepresentable {
             let view: PageBackground
             if let pdf = parent.pdf, let pages = PDFPages(url: pdf, order: parent.pdfOrder) {
                 pdfPages = pages
+                drawPage = { pages.draw($0, in: $1) }
                 view = PageBackground(size: size) { pages.draw($0, in: $1) }
             } else {
                 let count = parent.pageCount ?? 1
+                drawPage = { paper.draw($0, in: $1, size: size, pageCount: count) }
                 view = PageBackground(size: size) { paper.draw($0, in: $1, size: size, pageCount: count) }
             }
             pinToOrigin(view)
@@ -282,6 +293,16 @@ struct NoteCanvas: UIViewRepresentable {
             shapePreview.lineJoin = .round
             shapePreview.zPosition = 1
             layer.layer.addSublayer(shapePreview)
+            // Above the ink but below the texts.
+            cover.zPosition = -1
+            cornerMark.zPosition = 4
+            cornerMark.fillColor = UIColor.systemBlue.withAlphaComponent(0.25).cgColor
+            cornerMark.strokeColor = UIColor.systemBlue.cgColor
+            layer.layer.addSublayer(cornerMark)
+            shapeTap.addTarget(self, action: #selector(shapeTapped))
+            shapeTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            shapeTap.cancelsTouchesInView = false
+            canvas.addGestureRecognizer(shapeTap)
             // Otherwise a palm that lands first keeps the Pencil's touches away from it.
             hold.requiresExclusiveTouchType = false
             canvas.addGestureRecognizer(hold)
@@ -310,8 +331,10 @@ struct NoteCanvas: UIViewRepresentable {
 
         private var isLassoing: Bool { parent.tools.kind == .lasso }
         /// Tools whose drags are handled here instead of by the canvas.
-        private var isPicking: Bool { isLassoing || isTaping || [.select, .read].contains(parent.tools.kind) }
+        private var isPicking: Bool { isLassoing || isShaping || isTaping || [.select, .read].contains(parent.tools.kind) }
         private var isTaping: Bool { parent.tools.kind == .tape }
+        private var isWriting: Bool { parent.tools.kind == .pen || parent.tools.kind == .highlighter }
+        private var isShaping: Bool { parent.tools.kind == .shape }
 
         func toolChanged() {
             pick([])
@@ -332,6 +355,11 @@ struct NoteCanvas: UIViewRepresentable {
             if isTouch, parent.selected != nil {
                 DispatchQueue.main.async { self.parent.selected = nil }
             }
+            // A shape that was picked while writing is let go by the next touch beside it.
+            if isWriting, let area = picked?.area {
+                if area.contains(point) || isOnPickedHandle(point) { return true }
+                if isTouch { DispatchQueue.main.async { if self.isWriting { self.pick([]) } } }
+            }
             // The touch that closes the menu must not draw either.
             return menuIsOpen || isTyping || isPicking
         }
@@ -351,6 +379,9 @@ struct NoteCanvas: UIViewRepresentable {
             if gesture == lasso, parent.tools.kind == .select, touch.type != .pencil, !parent.fingerDraws {
                 return pdfPages?.hasText(at: point) == true
             }
+            if gesture == lasso, isWriting { return isPicked }
+            // There a finger only moves the shape that was just placed.
+            if gesture == lasso, isShaping, touch.type != .pencil, !parent.fingerDraws { return isPicked }
             // A tape can also begin on a text, to cover it.
             if gesture == lasso { return isPicked || isTaping || text(at: point) == nil }
             // A second finger must not replace the text that is being dragged.
@@ -378,9 +409,17 @@ struct NoteCanvas: UIViewRepresentable {
                 showMenu(at: point)
                 return
             }
+            let hadPicked = picked != nil
             pick([])
             if let tape = tape(at: point) { return touch(tape) }
             let formula = text(at: point)?.formula
+            if isShaping || isLassoing, formula == nil, pickShape(at: point) { return }
+            // The first tap beside a shape only lets go of it.
+            if isShaping, formula == nil, !hadPicked, let canvas = layer.superview as? PKCanvasView {
+                // Looks the same size at every zoom.
+                place(parent.tools.shape.shapes(
+                    at: point, size: min(120 / canvas.zoomScale, parent.pageSize.width / 2), on: parent.pageSize))
+            }
             if isLassoing, formula == nil, UIPasteboard.general.contains(pasteboardTypes: [Self.inkType]) {
                 pastePoint = point
                 showMenu(at: point)
@@ -389,6 +428,22 @@ struct NoteCanvas: UIViewRepresentable {
             guard let formula, let frame = formula.layout?.frame else { return }
             parent.selected = formula.id
             showMenu(at: CGPoint(x: frame.midX, y: frame.minY))
+        }
+
+        @objc private func shapeTapped() {
+            let point = shapeTap.location(in: layer)
+            // Those have their own taps.
+            guard picked == nil, tape(at: point) == nil, text(at: point) == nil else { return }
+            _ = pickShape(at: point)
+        }
+
+        /// Picks the shape at a point, to be moved and resized.
+        private func pickShape(at point: CGPoint) -> Bool {
+            guard let canvas = layer.superview as? PKCanvasView else { return false }
+            let strokes = canvas.drawing.shape(at: point, within: 16 / canvas.zoomScale)
+            guard !strokes.isEmpty else { return false }
+            pick(strokes)
+            return true
         }
 
         private func showMenu(at point: CGPoint) {
@@ -491,9 +546,10 @@ struct NoteCanvas: UIViewRepresentable {
 
         func updateGestures() {
             for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
-            lasso.isEnabled = editing == nil && isPicking
+            lasso.isEnabled = editing == nil && (isPicking || isWriting)
+            shapeTap.isEnabled = editing == nil && isWriting && !parent.fingerDraws
             let drawing: [UITouch.TouchType] = parent.fingerDraws ? [.direct, .indirectPointer, .pencil] : [.pencil]
-            let selecting: [UITouch.TouchType] = parent.tools.kind == .select ? [.direct, .indirectPointer, .pencil] : drawing
+            let selecting: [UITouch.TouchType] = parent.tools.kind == .select || isShaping || isWriting ? [.direct, .indirectPointer, .pencil] : drawing
             lasso.allowedTouchTypes = selecting.map { NSNumber(value: $0.rawValue) }
             closingTap.isEnabled = editing != nil
             // With the text tool the Pencil writes text, so only a finger moves texts.
@@ -509,18 +565,70 @@ struct NoteCanvas: UIViewRepresentable {
         /// Shows the shape that the stroke being drawn looks like, and returns whether there is one.
         /// The canvas is left alone until the tip is lifted: with the Pencil it can undo changes made during a stroke.
         private func straighten(_ points: [CGPoint]) -> Bool {
-            guard let canvas = layer.superview as? PKCanvasView, let tool = parent.tools.tool as? PKInkingTool,
+            // The Pencil may also be moving a picked shape.
+            guard picked == nil, let canvas = layer.superview as? PKCanvasView, let tool = parent.tools.tool as? PKInkingTool,
                   let shape = cleanShape(points), let start = points.first, let held = points.last else { return false }
             if drawn == nil || drawn?.lifted != nil { strokeBegan(on: canvas) }
-            drawn?.shape = HeldShape(shape: shape, start: start, held: held)
+            drawn?.shape = HeldShape(shape: shape, start: start, held: held, vertices: canvas.drawing.vertices)
+            coverStroke(on: canvas)
             preview(shape)
             shapePreview.strokeColor = tool.color.cgColor
-            // The width of the thinnest tools can hardly be seen.
-            shapePreview.lineWidth = max(tool.width, 2)
+            shapePreview.lineWidth = tool.strokeWidth
             return true
         }
 
+        private func coverStroke(on canvas: PKCanvasView) {
+            let area = layer.convert(canvas.bounds, from: canvas).intersection(CGRect(origin: .zero, size: parent.pageSize))
+            guard !area.isEmpty else { return }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = canvas.traitCollection.displayScale * canvas.zoomScale
+            let picture = UIGraphicsImageRenderer(bounds: area, format: format).image { context in
+                drawPage(area, context.cgContext)
+                // Without the stroke, which is only added once it is finished.
+                canvas.drawing.ink(in: area, scale: format.scale).draw(in: area)
+            }
+            withoutAnimation {
+                cover.frame = area
+                cover.contents = picture.cgImage
+                layer.layer.insertSublayer(cover, at: 0)
+            }
+        }
+
+        private func clearPreview() {
+            withoutAnimation {
+                shapePreview.path = nil
+                cornerMark.path = nil
+                cover.removeFromSuperlayer()
+                cover.contents = nil
+            }
+        }
+
+        private func withoutAnimation(_ change: () -> Void) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            change()
+            CATransaction.commit()
+        }
+
+        /// How near a corner has to be, the same on the screen at every zoom.
+        private var snapRadius: CGFloat { 16 / layer.transform.a }
+
+        private func markCorners(of shapes: [CleanShape], in vertices: [CGPoint]) {
+            let radius = 6 / layer.transform.a
+            let path = CGMutablePath()
+            for shape in shapes where shape.aim != nil {
+                for end in shape.points.prefix(2) where vertices.contains(end) {
+                    path.addEllipse(in: CGRect(x: end.x - radius, y: end.y - radius, width: 2 * radius, height: 2 * radius))
+                }
+            }
+            cornerMark.lineWidth = 1.5 / layer.transform.a
+            cornerMark.path = path
+        }
+
         private func preview(_ shape: CleanShape) {
+            let vertices = drawn?.shape?.vertices ?? []
+            let shape = shape.snapped(to: vertices, within: snapRadius)
+            markCorners(of: [shape], in: vertices)
             let path = CGMutablePath()
             path.addLines(between: shape.points)
             shapePreview.path = path
@@ -537,7 +645,7 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         private func strokeBegan(on canvas: PKCanvasView) {
-            shapePreview.path = nil
+            clearPreview()
             drawn = (Date(), Set(canvas.drawing.strokes.map { $0.path.creationDate }), nil, nil)
         }
 
@@ -554,7 +662,7 @@ struct NoteCanvas: UIViewRepresentable {
                 guard let self, let drawn = self.drawn, drawn.began == began else { return }
                 if drawn.shape != nil { ShapeLog.add("감지 O · 그린 획을 찾지 못함") }
                 self.drawn = nil
-                self.shapePreview.path = nil
+                self.clearPreview()
             }
         }
 
@@ -567,7 +675,11 @@ struct NoteCanvas: UIViewRepresentable {
                 !drawn.before.contains($0.path.creationDate) && $0.path.creationDate > drawn.began.addingTimeInterval(-60)
             }), let tool = parent.tools.tool as? PKInkingTool else { return }
             self.drawn = nil
-            shapePreview.path = nil
+            // The canvas needs a moment to show the shape instead of the stroke.
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(100))
+                if self?.drawn == nil { self?.clearPreview() }
+            }
             let points = strokes[index].path.interpolatedPoints(by: .distance(3)).map { $0.location }
             let rest = restTime(of: strokes[index], until: lifted, radius: 8 / canvas.zoomScale)
             let rough = strokes[index]
@@ -583,10 +695,14 @@ struct NoteCanvas: UIViewRepresentable {
             }
             // After a drag the stroke has a tail that does not belong to the shape.
             let resized = onInk(drawn.shape?.resized)
-            guard drawn.shape != nil || rest > 0.5, let shape = resized ?? cleanShape(points) ?? onInk(drawn.shape?.shape) else {
+            guard drawn.shape != nil || rest > 0.5, let found = resized ?? cleanShape(points) ?? onInk(drawn.shape?.shape) else {
                 ShapeLog.add(points, noticed: false, rest: rest, result: rest > 0.5 ? "모양 없음" : "멈춤 없음")
                 return
             }
+            var others = strokes
+            others.remove(at: index)
+            let shape = found.applying(rough.transform)
+                .snapped(to: PKDrawing(strokes: others).vertices, within: snapRadius).applying(toInk)
             let clean = shape.stroke(with: tool, like: rough)
             strokes[index] = clean
             change(PKDrawing(strokes: strokes))
@@ -831,10 +947,21 @@ struct NoteCanvas: UIViewRepresentable {
             if !decelerate { readVisiblePages() }
         }
 
+        /// Adds shapes with the pen, ready to be moved and resized.
+        private func place(_ shapes: [CleanShape]) {
+            guard let canvas = layer.superview as? PKCanvasView else { return }
+            let tool = parent.tools.inkingTool
+            add(PKDrawing(strokes: shapes.map { $0.stroke(with: tool) }), [], to: canvas.drawing)
+        }
+
         @objc private func lassoMoved() {
             if isTaping { return placeTape() }
-            if !isLassoing { return selectText() }
-            let point = lasso.location(in: layer)
+            if !isLassoing, !isShaping { return selectText() }
+            var point = lasso.location(in: layer)
+            if isShaping {
+                point.x = min(max(point.x, 0), parent.pageSize.width)
+                point.y = min(max(point.y, 0), parent.pageSize.height)
+            }
             var distance = lasso.translation(in: layer)
             if lasso.state == .began {
                 menu.dismissMenu()
@@ -854,6 +981,7 @@ struct NoteCanvas: UIViewRepresentable {
                 } else {
                     pick([])
                     lassoPoints = [start]
+                    vertices = (layer.superview as? PKCanvasView)?.drawing.vertices ?? []
                 }
             }
             var (transform, scale) = (CGAffineTransform.identity, CGFloat(1))
@@ -874,10 +1002,20 @@ struct NoteCanvas: UIViewRepresentable {
                 pickedOutline.frame = ghost.frame
             } else if !lassoPoints.isEmpty {
                 lassoPoints.append(point)
-                showLine(lassoShape(lassoPoints, isRectangle: parent.tools.lassoIsRectangle))
+                if isShaping {
+                    let path = CGMutablePath()
+                    let shapes = parent.tools.shape.shapes(from: lassoPoints[0], to: point)
+                        .map { $0.snapped(to: vertices, within: snapRadius) }
+                    for shape in shapes { path.addLines(between: shape.points) }
+                    markCorners(of: shapes, in: vertices)
+                    showLine(UIBezierPath(cgPath: path))
+                } else {
+                    showLine(lassoShape(lassoPoints, isRectangle: parent.tools.lassoIsRectangle))
+                }
             }
             guard lasso.state != .began, lasso.state != .changed else { return }
             let (isMoving, points) = (ghost != nil, lassoPoints)
+            cornerMark.path = nil
             ghost?.removeFromSuperview()
             ghost = nil
             lassoPoints = []
@@ -888,7 +1026,15 @@ struct NoteCanvas: UIViewRepresentable {
             if isMoving, let ink = pickedInk, let rest = inkBesidePicked {
                 var texts = pickedTexts
                 for index in texts.indices { texts[index].transformText(by: transform, scale: scale) }
-                add(ink.transformed(using: transform), texts, to: rest)
+                let moved = resizesPicked
+                    ? PKDrawing(strokes: ink.strokes.map { $0.resized(by: transform) }) : ink.transformed(using: transform)
+                add(moved, texts, to: rest)
+            } else if isShaping {
+                pick([])
+                // Smaller than that was a slip.
+                if let start = points.first, hypot(point.x - start.x, point.y - start.y) >= 10 {
+                    place(parent.tools.shape.shapes(from: start, to: point).map { $0.snapped(to: vertices, within: snapRadius) })
+                }
             } else {
                 let shape = lassoShape(points, isRectangle: parent.tools.lassoIsRectangle)
                 let area = shape.bounds.intersection(CGRect(origin: .zero, size: parent.pageSize))
@@ -900,7 +1046,8 @@ struct NoteCanvas: UIViewRepresentable {
                     canvas.drawing.strokes(inside: shape), texts: texts.map(\.id),
                     capture: area.width >= 10 && area.height >= 10 ? area : nil)
             }
-            if let picked { showMenu(at: CGPoint(x: picked.area.midX, y: picked.area.minY)) }
+            // A shape is often adjusted several times. Its menu opens with a tap.
+            if let picked, isLassoing { showMenu(at: CGPoint(x: picked.area.midX, y: picked.area.minY)) }
         }
 
         private var pickedMenu: UIMenu {

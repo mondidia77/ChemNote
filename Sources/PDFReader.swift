@@ -99,7 +99,9 @@ func outline(of file: URL) -> [OutlineEntry] {
     func add(_ item: PDFOutline, level: Int) {
         for index in 0..<item.numberOfChildren {
             guard let child = item.child(at: index) else { continue }
-            if let title = child.label, let page = child.destination?.page {
+            // An entry names its page directly or with an action.
+            let destination = child.destination ?? (child.action as? PDFActionGoTo)?.destination
+            if let title = child.label, let page = destination?.page {
                 entries.append(OutlineEntry(id: entries.count, title: title, level: level, page: document.index(for: page)))
             }
             add(child, level: level + 1)

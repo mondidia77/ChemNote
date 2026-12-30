@@ -4,7 +4,7 @@ import PencilKit
 /// The chosen writing tool. Kept for the next note and the next launch.
 struct ToolSettings: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case read, pen, highlighter, eraser, lasso, text, tape, select
+        case read, pen, highlighter, eraser, lasso, shape, text, tape, select
 
         var name: String {
             switch self {
@@ -13,6 +13,7 @@ struct ToolSettings: Codable, Equatable {
             case .highlighter: "형광펜"
             case .eraser: "지우개"
             case .lasso: "올가미"
+            case .shape: "도형"
             case .text: "텍스트"
             case .tape: "가림 테이프"
             case .select: "스캔 글자 선택"
@@ -26,6 +27,7 @@ struct ToolSettings: Codable, Equatable {
             case .pen, .highlighter: nil
             case .eraser: "eraser"
             case .lasso: "lasso"
+            case .shape: "square.on.circle"
             case .text: "character.cursor.ibeam"
             case .tape: "eye.slash"
             case .select: "text.viewfinder"
@@ -33,7 +35,7 @@ struct ToolSettings: Codable, Equatable {
         }
 
         /// Whether tapping the chosen tool again shows more to choose from.
-        var hasOptions: Bool { self == .pen || self == .highlighter || self == .lasso }
+        var hasOptions: Bool { self == .pen || self == .highlighter || self == .lasso || self == .shape }
     }
 
     static let pens: [(name: String, type: PKInk.InkType)] = [
@@ -52,6 +54,7 @@ struct ToolSettings: Codable, Equatable {
     var highlighterWidths = [0.6, 1, 2.2]
     var erasesStrokes = true
     var lassoIsRectangle = false
+    var shape = ShapeKind.hexagon
 
     /// Color and width of the current tool. Only used for the pen and the highlighter.
     var color: Int {
@@ -88,14 +91,18 @@ struct ToolSettings: Codable, Equatable {
 
     var tool: PKTool {
         switch kind {
-        case .pen, .highlighter:
-            // The ink lies above an imported PDF, whose text must stay readable under the highlighter.
-            PKInkingTool(
-                inkType, color: UIColor(Color(hex: color)).withAlphaComponent(kind == .highlighter ? 0.4 : 1), width: points)
+        case .pen, .highlighter: inkingTool
         case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.bitmap, width: 24)
         // The canvas does not draw with these.
-        case .read, .lasso, .text, .tape, .select: PKLassoTool()
+        case .read, .lasso, .shape, .text, .tape, .select: PKLassoTool()
         }
+    }
+
+    /// The highlighter, or else the pen, which shapes are made with too.
+    var inkingTool: PKInkingTool {
+        // The ink lies above an imported PDF, whose text must stay readable under the highlighter.
+        PKInkingTool(
+            inkType, color: UIColor(Color(hex: color)).withAlphaComponent(kind == .highlighter ? 0.4 : 1), width: points)
     }
 
     static func load() -> ToolSettings {
@@ -156,6 +163,12 @@ struct ToolBar: View {
                     colors
                     separator
                     widths
+                case .shape:
+                    colors
+                    separator
+                    widths
+                    separator
+                    hint("누르면 \(settings.shape.name) 도형이 놓이고, 끌면 원하는 크기로 그려집니다. 도형 버튼을 한 번 더 누르면 종류를 고릅니다.")
                 case .eraser:
                     Picker("지우개 방식", selection: $settings.erasesStrokes) {
                         Text("획 단위").tag(true)
@@ -210,7 +223,11 @@ struct ToolBar: View {
         .accessibilityHint(isOn && kind.hasOptions ? "한 번 더 누르면 종류를 고릅니다" : "")
         .popover(isPresented: Binding(get: { showingOptions && isOn }, set: { showingOptions = $0 })) {
             Group {
-                if kind == .lasso { lassoOptions } else { options }
+                switch kind {
+                case .lasso: lassoOptions
+                case .shape: shapeOptions
+                default: options
+                }
             }
             .presentationCompactAdaptation(.popover)
         }
@@ -224,6 +241,35 @@ struct ToolBar: View {
         .pickerStyle(.segmented)
         .padding(20)
         .frame(width: 260)
+    }
+
+    private var shapeOptions: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(76)), count: 4), spacing: 8) {
+            ForEach(ShapeKind.allCases, id: \.self) { shape in
+                let isOn = settings.shape == shape
+                Button {
+                    settings.shape = shape
+                    showingOptions = false
+                } label: {
+                    VStack(spacing: 6) {
+                        Path { path in
+                            for part in shape.shapes(at: CGPoint(x: 16, y: 16), size: 28, on: CGSize(width: 32, height: 32)) {
+                                path.addLines(part.points)
+                            }
+                        }
+                        .stroke(Color(hex: settings.penColor), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                        .frame(width: 32, height: 32)
+                        Text(shape.name).font(.footnote)
+                    }
+                    .frame(width: 76, height: 72)
+                    .background(isOn ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(16)
     }
 
     /// Kind of pen and width, shown when the chosen pen or highlighter is tapped again.
@@ -289,7 +335,8 @@ struct ToolBar: View {
         ForEach(ToolSettings.widthNames.indices, id: \.self) { index in
             let isOn = settings.width == index
             button(ToolSettings.widthNames[index], isOn: isOn) {
-                if isOn { showingOptions = true } else { settings.width = index }
+                // The options of the shapes are their kinds.
+                if !isOn { settings.width = index } else if settings.kind != .shape { showingOptions = true }
             } label: {
                 Capsule()
                     .fill(Color(hex: settings.color))
