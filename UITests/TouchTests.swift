@@ -188,7 +188,8 @@ final class TouchTests: XCTestCase {
 
         // Typed and erased again, nothing left either: a tap starts a new text instead of opening the menu.
         for _ in 1...2 {
-            point(66, 250).tap()
+            // High enough that the page does not scroll for the keyboard.
+            point(66, 190).tap()
             XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
             keyboard.keys["o"].firstMatch.tap()
             keyboard.keys["delete"].firstMatch.tap()
