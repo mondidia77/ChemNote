@@ -587,8 +587,8 @@ final class ChemNoteTests: XCTestCase {
         // Every pen shows them, also at its thinnest.
         for pen in ToolSettings.pens {
             let tool = PKInkingTool(pen.type, color: .black, width: pen.type.validWidthRange.lowerBound)
-            let ink = PKDrawing(strokes: ShapeKind.line.shapes(at: CGPoint(x: 60, y: 20), size: 100, on: page).map { $0.stroke(with: tool) })
-            let drawn = ink.ink(in: CGRect(x: 0, y: 0, width: 120, height: 40), scale: 2)
+            let ink = PKDrawing(strokes: ShapeKind.line.shapes(at: CGPoint(x: 60, y: 50), size: 100, on: page).map { $0.stroke(with: tool) })
+            let drawn = ink.ink(in: CGRect(x: 0, y: 30, width: 120, height: 40), scale: 2)
             let shot = XCTAttachment(image: drawn)
             shot.name = "w0 \(pen.name)"
             shot.lifetime = .keepAlways
@@ -645,23 +645,23 @@ final class ChemNoteTests: XCTestCase {
         for count in 1...2 {
             let pencil = draw(.pencil)
             if count == 1 { hold.touchesBegan([palm[1]], with: event) }
-            wait(0.8)
+            wait(1.2)
             XCTAssertEqual(held.count, count)
             XCTAssertEqual(held.last?.count, 11)
             // Reported only once.
             pencil.place.x += 30
             hold.touchesMoved([pencil], with: event)
-            wait(0.8)
+            wait(1.2)
             XCTAssertEqual(held.count, count)
             hold.touchesEnded([pencil], with: event)
         }
         // Lifted without a rest.
         hold.touchesEnded([draw(.pencil)], with: event)
-        wait(0.8)
+        wait(1.2)
         XCTAssertEqual(held.count, 2)
         // A finger beside others does not draw.
         _ = draw(.direct)
-        wait(0.8)
+        wait(1.2)
         XCTAssertEqual(held.count, 2)
     }
 

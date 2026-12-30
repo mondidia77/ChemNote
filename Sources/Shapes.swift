@@ -408,7 +408,8 @@ extension PKInkingTool {
     /// of the tool itself the ink of some pens is too thin to see.
     var strokeWidth: CGFloat {
         switch inkType {
-        case .pen: max(width + 0.5, 2)
+        // Level lines of 2 points are almost invisible with this ink.
+        case .pen: max(width + 0.5, 3)
         case .monoline: width + 2
         case .fountainPen: width * 0.6 + 2.2
         case .pencil: width * 0.2 + 0.7
