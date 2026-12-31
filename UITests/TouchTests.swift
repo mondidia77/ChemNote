@@ -882,7 +882,7 @@ final class TouchTests: XCTestCase {
         shoot("v1 reader")
         let part = reader.frame.width / 700
         reader.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 150 * part, dy: 135 * part)).press(forDuration: 1.5)
-        let copyText = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Copy", "복사"])).firstMatch
+        let copyText = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Copy", "복사하기"])).firstMatch
         XCTAssertTrue(copyText.waitForExistence(timeout: 5))
         shoot("v2 selected in the reader")
         app.buttons["펜"].firstMatch.tap()
