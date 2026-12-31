@@ -472,7 +472,9 @@ struct NoteCanvas: UIViewRepresentable {
 
         /// On a shape the canvas must not open its own menu.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            gesture == shapeTap && other is UITapGestureRecognizer || gesture == pasteHold && other is UILongPressGestureRecognizer
+            // Its own menu pastes only ink. Which kind of recognizer opens that one is not documented.
+            if gesture == pasteHold { return !(other is UIPanGestureRecognizer || other is UIPinchGestureRecognizer) }
+            return gesture == shapeTap && other is UITapGestureRecognizer
         }
 
         /// Picks the shape at a point, to be moved and resized.

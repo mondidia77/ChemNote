@@ -173,10 +173,6 @@ enum ShapeKind: String, Codable, CaseIterable {
         let center = CGPoint(
             x: start.x + (width < 0 ? -side : side) / 2, y: start.y + (height < 0 ? -side : side) / 2)
         func ring(_ corners: Int) -> CleanShape { CleanShape(corners: corners, center: center, radius: side / 2) }
-        func circle(_ part: CGFloat) -> CleanShape {
-            let radius = side / 2 * part
-            return CleanShape(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius))
-        }
         switch self {
         case .line: return [CleanShape(lineFrom: start, to: end)]
         case .arrow: return [CleanShape(arrowFrom: start, to: end, head: min(distance(start, end) * 0.3, 18))]
@@ -191,8 +187,12 @@ enum ShapeKind: String, Codable, CaseIterable {
             ])]
         case .pentagon: return [ring(5)]
         case .hexagon: return [ring(6)]
-        case .circle: return [circle(1)]
-        case .benzene: return [ring(6), circle(0.55)]
+        case .circle:
+            return [CleanShape(ellipseIn: CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side))]
+        case .benzene:
+            // Every other side has a second line inside.
+            let inner = CleanShape(corners: 6, center: center, radius: side * 0.4).points
+            return [ring(6)] + [1, 3, 5].map { CleanShape(points: [inner[$0], inner[$0 + 1]]) }
         }
     }
 
@@ -450,8 +450,10 @@ func levelTurn(_ angle: CGFloat, from slant: CGFloat) -> CGFloat {
 extension PKDrawing {
     /// The corners and ends of all shapes, also where the lines of a drawn chain meet.
     var vertices: [CGPoint] {
-        strokes.filter(\.isShape).flatMap { stroke -> [CGPoint] in
-            let places = stroke.places
+        let shapes = strokes.filter(\.isShape)
+        // Bonds go to the corners of benzene, not to the lines inside it.
+        return shapes.indices.filter { outermost(around: $0, of: shapes) == $0 }.flatMap { index -> [CGPoint] in
+            let places = shapes[index].places
             // Corners are there more than once.
             return zip(places, places.dropFirst()).filter { distance($0, $1) < 0.1 }.map { $0.0 }
         }
@@ -476,14 +478,23 @@ extension PKDrawing {
             return distance(places[0], places[places.count - 1]) < 0.3 * length(places) && line.contains(point)
         }
         guard let hit else { return [] }
-        // Benzene is a ring with a circle, made at the same time.
-        let (made, box) = (strokes[hit].path.creationDate, strokes[hit].renderBounds.insetBy(dx: -1, dy: -1))
-        return strokes.indices.filter { index in
-            let other = strokes[index].renderBounds
-            return index == hit || abs(strokes[index].path.creationDate.timeIntervalSince(made)) < 0.05
-                && (box.contains(other) || other.insetBy(dx: -1, dy: -1).contains(strokes[hit].renderBounds))
-        }
+        let outer = outermost(around: hit, of: strokes)
+        return strokes.indices.filter { strokes[$0].isPart(of: strokes[outer]) }
     }
+}
+
+private extension PKStroke {
+    /// Benzene is a ring with lines inside, made at the same time.
+    func isPart(of outer: PKStroke) -> Bool {
+        abs(path.creationDate.timeIntervalSince(outer.path.creationDate)) < 0.05
+            && outer.renderBounds.insetBy(dx: -1, dy: -1).contains(renderBounds)
+    }
+}
+
+/// The stroke that the one at `index` is a part of, or that one itself.
+private func outermost(around index: Int, of strokes: [PKStroke]) -> Int {
+    func size(_ stroke: PKStroke) -> CGFloat { stroke.renderBounds.width + stroke.renderBounds.height }
+    return strokes.indices.filter { strokes[index].isPart(of: strokes[$0]) }.max { size(strokes[$0]) < size(strokes[$1]) } ?? index
 }
 
 // MARK: Noticing the hold

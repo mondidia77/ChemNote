@@ -637,18 +637,23 @@ final class ChemNoteTests: XCTestCase {
         }, creationDate: Date()))
         // Also after it was saved.
         let drawing = try PKDrawing(data: PKDrawing(strokes: shapes.map { $0.stroke(with: tool) } + [handwriting]).dataRepresentation())
-        XCTAssertEqual(drawing.strokes.map(\.isShape), [true, true, true, false])
+        XCTAssertEqual(drawing.strokes.map(\.isShape), [true, true, true, true, true, false])
 
-        // On a line, inside, and both parts of benzene, but not beside them or on handwriting.
+        // On a line, inside, and all parts of benzene, but not beside them or on handwriting.
         XCTAssertEqual(drawing.shape(at: CGPoint(x: 200, y: 105), within: 10), [0])
         XCTAssertEqual(drawing.shape(at: CGPoint(x: 200, y: 150), within: 10), [0])
-        XCTAssertEqual(drawing.shape(at: CGPoint(x: 600, y: 600), within: 10), [1, 2])
+        XCTAssertEqual(drawing.shape(at: CGPoint(x: 600, y: 600), within: 10), [1, 2, 3, 4])
+        // On one of the lines inside.
+        XCTAssertEqual(drawing.shape(at: CGPoint(x: 669, y: 600), within: 5), [1, 2, 3, 4])
         XCTAssertEqual(drawing.shape(at: CGPoint(x: 400, y: 150), within: 10), [])
         XCTAssertEqual(drawing.shape(at: CGPoint(x: 200, y: 800), within: 10), [])
 
         let vertices = drawing.vertices
         for corner in shapes[0].points + shapes[1].points {
             XCTAssertTrue(vertices.contains { hypot($0.x - corner.x, $0.y - corner.y) < 0.5 }, "\(corner)")
+        }
+        for end in shapes[2].points {
+            XCTAssertFalse(vertices.contains { hypot($0.x - end.x, $0.y - end.y) < 0.5 }, "\(end)")
         }
         // Both ends jump to corners, even when that is not quite level. Far from them the line stays level.
         func line(_ start: CGPoint, _ end: CGPoint) -> [CGPoint] {
