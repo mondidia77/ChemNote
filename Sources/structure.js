@@ -63,8 +63,19 @@ function readSmiles(smiles) {
   return describeNew(Molecule.fromSmiles(smiles));
 }
 
+/** How far most bonds are from a multiple of 30 degrees. */
+function tilt(m) {
+  let cos = 0, sin = 0;
+  for (let i = 0; i < m.getAllBonds(); i++) {
+    const angle = 12 * direction(m, m.getBondAtom(0, i), m.getBondAtom(1, i));
+    cos += Math.cos(angle);
+    sin += Math.sin(angle);
+  }
+  return Math.atan2(sin, cos) / 12;
+}
+
 /** Turns a clean drawing the way the atoms were before. Atoms without an old place, at the end, are ignored. */
-function turnLike(m, places) {
+function turnLike(m, places, goal) {
   const middle = points => points.reduce((sum, p) => ({ x: sum.x + p.x / points.length, y: sum.y + p.y / points.length }), { x: 0, y: 0 });
   const now = places.map((_, i) => ({ x: m.getAtomX(i), y: m.getAtomY(i) }));
   const [a, b] = [middle(now), middle(places)];
@@ -88,24 +99,21 @@ function turnLike(m, places) {
     }
   };
   turn(best.mirror, best.angle);
-  // Handwriting is never straight: most bonds go to a multiple of 30 degrees.
-  let cos = 0, sin = 0;
-  for (let i = 0; i < m.getAllBonds(); i++) {
-    const from = m.getBondAtom(0, i), to = m.getBondAtom(1, i);
-    const angle = 12 * Math.atan2(m.getAtomY(to) - m.getAtomY(from), m.getAtomX(to) - m.getAtomX(from));
-    cos += Math.cos(angle);
-    sin += Math.sin(angle);
-    if (best.mirror > 0) continue;
+  for (let i = 0; i < m.getAllBonds() && best.mirror < 0; i++) {
     // Seen from behind, up is down.
     const type = m.getBondType(i);
     if (type === Molecule.cBondTypeUp) m.setBondType(i, Molecule.cBondTypeDown);
     if (type === Molecule.cBondTypeDown) m.setBondType(i, Molecule.cBondTypeUp);
   }
-  turn(1, -Math.atan2(sin, cos) / 12);
+  // Handwriting is never straight. The short way round, because the grid repeats every 30 degrees.
+  const rest = goal - tilt(m);
+  turn(1, rest - Math.round(rest / (Math.PI / 6)) * Math.PI / 6);
 }
 
 /** Draws the molecule anew, turned as it was. Only the first atoms, as many as given, had a place. */
-function redraw(m, count) {
+function redraw(m, count, isHandwriting = false) {
+  // After turning by 45 degrees the bonds are halfway between the multiples of 30.
+  const goal = !isHandwriting && Math.abs(tilt(m)) > Math.PI / 24 ? Math.PI / 12 : 0;
   const places = [];
   for (let i = 0; i < count; i++) places.push({ x: m.getAtomX(i), y: m.getAtomY(i) });
   const shared = [];
@@ -115,7 +123,7 @@ function redraw(m, count) {
   }
   m.ensureHelperArrays(Molecule.cHelperParities);
   m.inventCoordinates();
-  turnLike(m, places);
+  turnLike(m, places, goal);
   // The second lines stay in their rings.
   for (const [bond, ring] of shared) if (ringSides(m, bond).some(other => other.side < 0 && other.ring.join() === ring)) flip(m, bond);
 }
@@ -140,7 +148,7 @@ function readDrawing(json) {
   }
   m.ensureHelperArrays(Molecule.cHelperRings);
   // Something was misread. As it was drawn, the mistake is easier to find.
-  if (!atoms.some((_, atom) => hasTooManyBonds(m, atom))) redraw(m, atoms.length);
+  if (!atoms.some((_, atom) => hasTooManyBonds(m, atom))) redraw(m, atoms.length, true);
   return describeNew(m);
 }
 
@@ -271,12 +279,12 @@ const changes = {
     bonds.sort(last).forEach(bond => m.deleteBond(bond));
     atoms.sort(last).forEach(atom => m.deleteAtom(atom));
   },
-  /** A quarter to the right. */
+  /** 45 degrees to the right. */
   turn: m => {
     for (let i = 0; i < m.getAllAtoms(); i++) {
       const [x, y] = [m.getAtomX(i), m.getAtomY(i)];
-      m.setAtomX(i, -y);
-      m.setAtomY(i, x);
+      m.setAtomX(i, (x - y) * Math.SQRT1_2);
+      m.setAtomY(i, (x + y) * Math.SQRT1_2);
     }
   },
   clean: m => redraw(m, m.getAllAtoms()),

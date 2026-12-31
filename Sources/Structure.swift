@@ -344,7 +344,7 @@ struct StructureView: View {
                 .frame(width: 150)
                 .onChange(of: way) { forgetWriting() }
                 choice("지우개", icon: "eraser", isOn: isErasing) { toggleEraser() }
-                choice("90° 회전", icon: "rotate.right") { change("turn", 0) }
+                choice("45° 회전", icon: "rotate.right") { change("turn", 0) }
                 choice("모양 정리", icon: "sparkles") { change("clean", 0) }
             }
             if way == .touch {

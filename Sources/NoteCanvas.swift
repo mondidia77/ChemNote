@@ -514,7 +514,7 @@ struct NoteCanvas: UIViewRepresentable {
             let copyItem = UIAction(title: "복사") { [weak self] _ in self?.copy(PKDrawing(), [formula]) }
             if formula.structure != nil {
                 return UIMenu(children: [
-                    item("편집", .editStructure), item("90° 회전", .turnStructure), copyItem, item("SMILES 복사", .copy),
+                    item("편집", .editStructure), item("45° 회전", .turnStructure), copyItem, item("SMILES 복사", .copy),
                     item("삭제", .delete, .destructive)
                 ])
             }

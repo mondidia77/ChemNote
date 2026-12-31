@@ -396,12 +396,12 @@ final class TouchTests: XCTestCase {
         app.buttons["그리기"].firstMatch.tap()
         let bond = app.buttons["원자 2, N"].firstMatch, end = app.buttons["원자 1, C"].firstMatch
         let before = CGVector(dx: end.frame.midX - bond.frame.midX, dy: end.frame.midY - bond.frame.midY)
-        app.buttons["90° 회전"].firstMatch.tap()
+        app.buttons["45° 회전"].firstMatch.tap()
         sleep(1)
         shoot("s7 turned")
         let after = CGVector(dx: end.frame.midX - bond.frame.midX, dy: end.frame.midY - bond.frame.midY)
-        // The size can change, the direction is a quarter further.
-        XCTAssertEqual(cos(atan2(after.dy, after.dx) - atan2(before.dx, -before.dy)), 1, accuracy: 0.01)
+        // The size can change, the direction is 45 degrees further.
+        XCTAssertEqual(cos(atan2(after.dy, after.dx) - atan2(before.dy, before.dx) - .pi / 4), 1, accuracy: 0.01)
         app.buttons["모양 정리"].firstMatch.tap()
         shoot("s3 cleaned")
         app.buttons["노트에 넣기"].tap()
@@ -819,12 +819,12 @@ final class TouchTests: XCTestCase {
         app.buttons["취소"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["구조식 편집"].waitForNonExistence(timeout: 5))
         // Turned where it is, and then back to the size it had for what comes next.
-        for quarter in 1...2 {
+        for step in 1...4 {
             place(structurePlace).tap()
-            XCTAssertTrue(item("90° 회전").waitForExistence(timeout: 5))
-            item("90° 회전").tap()
+            XCTAssertTrue(item("45° 회전").waitForExistence(timeout: 5))
+            item("45° 회전").tap()
             sleep(1)
-            shoot("e4 turned \(quarter)")
+            shoot("e4 turned \(step)")
         }
         app.buttons["도형"].firstMatch.tap()
         place(CGPoint(x: 700, y: 120)).tap()

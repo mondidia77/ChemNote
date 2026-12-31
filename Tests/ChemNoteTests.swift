@@ -121,19 +121,25 @@ final class ChemNoteTests: XCTestCase {
         // Turned to the right. The letters stay upright, and hydrogens go where no bond is.
         for smiles in ["Oc1ccccc1", "CNC", "C[C@H](O)CC", "NC(=O)c1ccc[nH]1"] {
             var turned = try XCTUnwrap(Chemistry.read(smiles))
-            for quarter in 0..<4 {
+            for step in 1...8 {
                 let before = turned
                 turned = try XCTUnwrap(Chemistry.change(before, "turn", 0))
                 XCTAssertEqual(turned.smiles, before.smiles)
-                XCTAssertEqual(turned.atoms[1].x - turned.atoms[0].x, before.atoms[0].y - before.atoms[1].y, accuracy: 0.01)
-                XCTAssertEqual(turned.atoms[1].y - turned.atoms[0].y, before.atoms[1].x - before.atoms[0].x, accuracy: 0.01)
+                let (x, y) = (before.atoms[1].x - before.atoms[0].x, before.atoms[1].y - before.atoms[0].y)
+                XCTAssertEqual(turned.atoms[1].x - turned.atoms[0].x, (x - y) * 0.7071, accuracy: 0.01)
+                XCTAssertEqual(turned.atoms[1].y - turned.atoms[0].y, (x + y) * 0.7071, accuracy: 0.01)
+                // Drawn anew it stays turned.
+                let clean = try XCTUnwrap(Chemistry.change(turned, "clean", 0))
+                let kept = (clean.atoms[1].x - clean.atoms[0].x) * (turned.atoms[1].x - turned.atoms[0].x)
+                    + (clean.atoms[1].y - clean.atoms[0].y) * (turned.atoms[1].y - turned.atoms[0].y)
+                XCTAssertGreaterThan(kept, 0.99, "\(smiles) \(step)")
                 let size = turned.size(fontSize: 32)
                 let shot = XCTAttachment(image: UIGraphicsImageRenderer(size: size).image { context in
                     UIColor.white.setFill()
                     context.fill(CGRect(origin: .zero, size: size))
                     turned.draw(in: CGRect(origin: .zero, size: size), fontSize: 32)
                 })
-                shot.name = "s5 turned \(smiles.filter(\.isLetter)) \(quarter + 1)"
+                shot.name = "s5 turned \(smiles.filter(\.isLetter)) \(step)"
                 shot.lifetime = .keepAlways
                 add(shot)
             }
