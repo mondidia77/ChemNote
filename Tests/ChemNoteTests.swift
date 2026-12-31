@@ -113,6 +113,19 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(Chemistry.change(phenol, "clean", 0)?.atoms.count, 7)
         XCTAssertNil(Chemistry.change(try XCTUnwrap(Chemistry.read("O")), "removeAtom", 0))
 
+        // Cyclopentane becomes cyclohexane. Groups and other rings stay, and what they need cannot be taken away.
+        for (smiles, ring, size, result) in [
+            ("C1CCCC1", 0, 6, "C1CCCCC1"), ("CC1CCCCC1", 0, 5, "CC1CCCC1"), ("c1ccccc1", 0, 5, "C1C=CC=C1"),
+            ("CC1(C)CC1", 0, 7, "CC1(C)CCCCCC1"), ("C1CCC2CCCCC2C1", 0, 5, "C1CC2CCCCC2C1")
+        ] {
+            let start = try XCTUnwrap(Chemistry.read(smiles))
+            let resized = try XCTUnwrap(Chemistry.change(start, "ring", ring, size), smiles)
+            XCTAssertEqual(Chemistry.read(resized.smiles)?.smiles, Chemistry.read(result)?.smiles)
+            XCTAssertEqual(resized.warnings, [])
+            XCTAssertTrue(Chemistry.rings(of: resized).contains { $0.count == size })
+        }
+        XCTAssertNil(Chemistry.change(try XCTUnwrap(Chemistry.read("CN1C(=O)N(C)C(=O)C1=O")), "ring", 0, 3))
+
         // Kept with the note, resized like a text, and not found as words.
         var formula = Formula(text: phenol.smiles, ink: PKDrawing(), origin: CGPoint(x: 50, y: 50), fontSize: 20)
         formula.structure = phenol
@@ -123,6 +136,30 @@ final class ChemNoteTests: XCTestCase {
         let before = try XCTUnwrap(formula.layout).frame
         formula.scaleText(by: 2)
         XCTAssertEqual(try XCTUnwrap(formula.layout).frame.width, before.width * 2, accuracy: 0.1)
+    }
+
+    func testReadsLabelsWrittenOnAtoms() throws {
+        for (text, name, value) in [
+            ("N N", "element", "N"), ("0 O", "element", "O"), ("Si SI", "element", "Si"), ("NH NH", "element", "N"), ("cl CI", "group", "Cl"),
+            ("CH, CH3", "group", "C"), ("NH2 NH,", "group", "N"), ("OCH, OCH3", "group", "OC"), ("N02 NO", "group", "[N+](=O)[O-]"),
+            ("C2H5 C2H5", "group", "CC"), ("C6H5 C6H5", "group", "c1ccccc1"), ("COOH CO0H", "group", "C(=O)O")
+        ] {
+            let change = try XCTUnwrap(AtomLabel.change(for: text), text)
+            XCTAssertEqual([change.name, change.value], [name, value], text)
+        }
+        for wrong in ["", "N", "N O", "XX", "hello hello"] { XCTAssertNil(AtomLabel.change(for: wrong), wrong) }
+
+        func line(_ points: (CGFloat, CGFloat)...) -> [CGPoint] { points.map { CGPoint(x: $0.0, y: $0.1) } }
+        func circle(_ x: CGFloat) -> [CGPoint] {
+            (0...16).map { CGPoint(x: x + 18 * cos(CGFloat($0) * .pi / 8), y: 28 + 28 * sin(CGFloat($0) * .pi / 8)) }
+        }
+        let h = [line((50, 0), (50, 56)), line((84, 0), (84, 56)), line((50, 28), (84, 28))]
+        for (strokes, value) in [
+            ([line((0, 56), (0, 0), (36, 56), (36, 0))], "N"), ([circle(18)], "O"), ([circle(18)] + h, "O"),
+            ([line((0, 0), (0, 56)), line((0, 0), (32, 0)), line((0, 26), (24, 26))], "F")
+        ] {
+            XCTAssertEqual(AtomLabel.change(for: strokes)?.value, value)
+        }
     }
 
     func testReadsStructureAnswers() throws {

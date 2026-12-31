@@ -162,6 +162,51 @@ function attach(m, atom, group, angle) {
   m.deleteAtom(start);
 }
 
+/** The atoms of every ring, in their order around it. Finds rings of up to 7 atoms. */
+function ringAtoms(m) {
+  m.ensureHelperArrays(Molecule.cHelperRings);
+  const set = m.getRingSet();
+  return Array.from({ length: set.getSize() }, (_, r) => Array.from(set.getRingAtoms(r)));
+}
+
+function rings(molfile) { return JSON.stringify(ringAtoms(Molecule.fromMolfile(molfile))); }
+
+/** Adds or takes away carbons that only this ring has. False when no such carbon is without a group. */
+function resizeRing(m, index, size) {
+  const count = m.getAllAtoms();
+  let ring = ringAtoms(m)[index];
+  while (ring.length !== size) {
+    const others = ringAtoms(m).filter(other => !(other.length === ring.length && other.every(atom => ring.includes(atom))));
+    const bonds = ring.map((atom, i) => m.getBond(atom, ring[(i + 1) % ring.length]));
+    if (ring.length < size) {
+      const free = ring.map((atom, i) => i).filter(i => {
+        const ends = [ring[i], ring[(i + 1) % ring.length]];
+        return !others.some(other => ends.every(atom => other.includes(atom)));
+      });
+      if (!free.length) return false;
+      const at = free.find(i => m.getBondOrder(bonds[i]) === 1) ?? free[0];
+      const [a, b] = [ring[at], ring[(at + 1) % ring.length]], added = m.addAtom(6);
+      m.setAtomX(added, (m.getAtomX(a) + m.getAtomX(b)) / 2);
+      m.setAtomY(added, (m.getAtomY(a) + m.getAtomY(b)) / 2);
+      m.deleteBond(bonds[at]);
+      m.addBond(a, added);
+      m.addBond(added, b);
+      ring.splice(at + 1, 0, added);
+    } else {
+      const free = ring.map((atom, i) => i).filter(i =>
+        m.getAtomicNo(ring[i]) === 6 && !m.getAtomCharge(ring[i]) && neighbors(m, ring[i]).length === 2);
+      if (!free.length) return false;
+      const isSingle = i => [bonds[i], bonds[(i + ring.length - 1) % ring.length]].every(bond => m.getBondOrder(bond) === 1);
+      const at = free.find(isSingle) ?? free[0], gone = ring[at];
+      const [a, b] = [ring[(at + ring.length - 1) % ring.length], ring[(at + 1) % ring.length]];
+      m.addBond(a, b);
+      m.deleteAtom(gone);
+      ring = ring.filter(atom => atom !== gone).map(atom => atom - (atom > gone ? 1 : 0));
+    }
+  }
+  redraw(m, Math.min(count, m.getAllAtoms()));
+}
+
 const changes = {
   element: (m, atom, symbol) => m.setAtomicNo(atom, Molecule.getAtomicNoFromLabel(symbol)),
   charge: (m, atom, by) => m.setAtomCharge(atom, m.getAtomCharge(atom) + by),
@@ -186,10 +231,10 @@ const changes = {
   nextOrder: (m, bond) => m.setBondType(bond, bondTypes[m.getBondOrder(bond) % 3]),
   removeBond: (m, bond) => m.deleteBond(bond),
   clean: m => redraw(m, m.getAllAtoms()),
+  ring: resizeRing,
 };
 
 function change(molfile, name, index, value) {
   const m = Molecule.fromMolfile(molfile);
-  changes[name](m, index, value);
-  return describe(m);
+  return changes[name](m, index, value) === false ? null : describe(m);
 }

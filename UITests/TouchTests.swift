@@ -340,17 +340,22 @@ final class TouchTests: XCTestCase {
         func atom(_ name: String) -> XCUICoordinate {
             app.buttons[name].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         }
-        app.buttons["전하 +1"].firstMatch.tap()
-        atom("원자 2, N").tap()
+        // Touching an atom opens what can be done with it.
+        func choose(_ choice: String, for name: String) {
+            atom(name).tap()
+            XCTAssertTrue(app.buttons[choice].firstMatch.waitForExistence(timeout: 5), choice)
+            shoot("s2 menu \(choice)")
+            app.buttons[choice].firstMatch.tap()
+            XCTAssertTrue(app.buttons[choice].firstMatch.waitForNonExistence(timeout: 5), choice)
+        }
+        choose("전하 +1", for: "원자 2, N")
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
         shoot("s2 charged")
         // A line drawn from an atom adds one, a group replaces it, and a touched bond changes.
-        app.buttons["선"].firstMatch.tap()
         atom("원자 9, C").press(forDuration: 0.05, thenDragTo: atom("원자 9, C").withOffset(CGVector(dx: -60, dy: 0)))
         XCTAssertTrue(app.buttons["원자 12, C"].firstMatch.waitForExistence(timeout: 5))
         shoot("s3 line drawn")
-        app.buttons["NO₂"].firstMatch.tap()
-        atom("원자 12, C").tap()
+        choose("NO₂", for: "원자 12, C")
         XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForExistence(timeout: 5))
         shoot("s3 group")
         app.buttons["지우개"].firstMatch.tap()
@@ -358,12 +363,18 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForNonExistence(timeout: 5))
         app.buttons["되돌리기"].firstMatch.tap()
         XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["선"].firstMatch.tap()
+        app.buttons["지우개"].firstMatch.tap()
         let single = app.buttons["결합 1, 1중"].firstMatch
         XCTAssertTrue(single.exists)
         atom("결합 1, 1중").tap()
         XCTAssertTrue(app.buttons["결합 1, 2중"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["되돌리기"].firstMatch.tap()
+        XCTAssertTrue(single.waitForExistence(timeout: 5))
+        choose("5각형", for: "고리 1, 6각형")
+        XCTAssertTrue(app.buttons["고리 1, 5각형"].firstMatch.waitForExistence(timeout: 5))
+        shoot("s3 smaller ring")
+        app.buttons["되돌리기"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["고리 1, 6각형"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["모양 정리"].firstMatch.tap()
         shoot("s3 cleaned")
         app.buttons["노트에 넣기"].tap()
@@ -751,8 +762,25 @@ final class TouchTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["구조식 편집"].waitForExistence(timeout: 5))
         }
         openStructure()
+        func atom(_ name: String) -> XCUICoordinate {
+            app.buttons[name].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        }
+        // The only letter that is one straight line. When it is not read, the menu of the atom opens instead.
+        atom("원자 1, O").withOffset(CGVector(dx: 0, dy: -28))
+            .press(forDuration: 0.05, thenDragTo: atom("원자 1, O").withOffset(CGVector(dx: 0, dy: 28)))
+        sleep(2)
+        shoot("e2 written")
+        if app.staticTexts["이 원자를 바꾸기"].exists {
+            atom("원자 2, C").withOffset(CGVector(dx: 0, dy: 200)).tap()
+        } else {
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '원자' AND label ENDSWITH ', I'")).count, 1)
+            app.buttons["되돌리기"].firstMatch.tap()
+        }
+        XCTAssertTrue(app.buttons["원자 1, O"].firstMatch.waitForExistence(timeout: 5))
+        atom("원자 3, C").tap()
+        XCTAssertTrue(app.buttons["NH₂"].firstMatch.waitForExistence(timeout: 5))
+        shoot("e2 menu")
         app.buttons["NH₂"].firstMatch.tap()
-        app.buttons["원자 3, C"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["원자 3, N"].firstMatch.waitForExistence(timeout: 5))
         shoot("e2 changed")
         app.buttons["완료"].firstMatch.tap()

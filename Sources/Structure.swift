@@ -28,6 +28,12 @@ enum Chemistry {
         call("change", [structure.molfile, name, index, value])
     }
 
+    /// The atoms of every ring, in their order around it.
+    static func rings(of structure: Structure) -> [[Int]] {
+        let answer = context?.objectForKeyedSubscript("rings")?.call(withArguments: [structure.molfile])
+        return (try? JSONDecoder().decode([[Int]].self, from: Data((answer?.toString() ?? "").utf8))) ?? []
+    }
+
     /// Errors of the script become nil too.
     private static func call(_ name: String, _ arguments: [Any]) -> Structure? {
         guard let answer = context?.objectForKeyedSubscript(name)?.call(withArguments: arguments), answer.isString,
@@ -139,13 +145,20 @@ struct StructureDraft: Identifiable {
     var uncertain: [String] = []
 }
 
-/// What touching the structure does.
-private enum Brush: Hashable {
-    case line, erase
-    case charge(Int)
-    case element(String)
-    /// As SMILES that begin with the atom that gets the bond.
-    case group(String)
+/// What can be touched in the structure.
+private enum Part: Hashable {
+    case atom(Int), bond(Int), ring(Int)
+}
+
+/// Letters that are being written on an atom, in the places of the screen.
+private struct Word {
+    let atom: Int
+    var strokes: [[CGPoint]]
+    var area: CGRect { bounds(of: strokes.flatMap { $0 }) }
+}
+
+private func bounds(of points: [CGPoint]) -> CGRect {
+    points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
 }
 
 /// Shows the handwriting, if there is any, beside the structure, which is corrected by drawing on it.
@@ -153,22 +166,34 @@ struct StructureView: View {
     let draft: StructureDraft
     let onInsert: (Structure) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var steps: [Structure]
-    @State private var brush = Brush.line
-    @GestureState private var drag: DragGesture.Value?
+    @State private var steps: [Step]
+    @State private var isErasing = false
+    /// The atom or ring whose menu is open.
+    @State private var menu: Part?
+    @State private var stroke: [CGPoint] = []
+    @State private var words: [Word] = []
+    /// Reads the words when the hand rests.
+    @State private var pause: Task<Void, Never>?
+    @State private var isUnread = false
 
-    private let symbols = ["C", "N", "O", "S", "P", "F", "Cl", "Br", "I", "B", "Si", "H"]
-    private let groups = [
-        ("CH₃", "C"), ("C₂H₅", "CC"), ("OH", "O"), ("OCH₃", "OC"), ("NH₂", "N"), ("NO₂", "[N+](=O)[O-]"), ("CN", "C#N"),
-        ("CHO", "C=O"), ("COOH", "C(=O)O"), ("CF₃", "C(F)(F)F"), ("C₆H₅", "c1ccccc1")
-    ]
-    private var structure: Structure { steps[steps.count - 1] }
+    private struct Step {
+        let structure: Structure
+        let rings: [[Int]]
+
+        init(_ structure: Structure) {
+            self.structure = structure
+            rings = Chemistry.rings(of: structure)
+        }
+    }
+
+    private var structure: Structure { steps[steps.count - 1].structure }
+    private var rings: [[Int]] { steps[steps.count - 1].rings }
     private var isNew: Bool { draft.handwriting != nil }
 
     init(draft: StructureDraft, onInsert: @escaping (Structure) -> Void) {
         self.draft = draft
         self.onInsert = onInsert
-        _steps = State(initialValue: [draft.structure])
+        _steps = State(initialValue: [Step(draft.structure)])
     }
 
     var body: some View {
@@ -195,9 +220,14 @@ struct StructureView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button("되돌리기", systemImage: "arrow.uturn.backward") { steps.removeLast() }
-                        .disabled(steps.count == 1)
+                    Button("되돌리기", systemImage: "arrow.uturn.backward") {
+                        if words.isEmpty { steps.removeLast() }
+                        forgetWriting()
+                    }
+                    .disabled(steps.count == 1 && words.isEmpty)
                     Button(isNew ? "노트에 넣기" : "완료") {
+                        // Also what was written just now.
+                        guard readWords() else { return }
                         onInsert(structure)
                         dismiss()
                     }
@@ -225,6 +255,10 @@ struct StructureView: View {
     private var notes: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(hint)
+            if isUnread {
+                Label("쓴 글자를 읽지 못했습니다. 원자를 터치해서 고르거나 다시 쓰세요.", systemImage: "questionmark.circle.fill")
+                    .foregroundStyle(.orange)
+            }
             ForEach(structure.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
             }
@@ -237,48 +271,91 @@ struct StructureView: View {
     }
 
     private var hint: String {
-        switch brush {
-        case .line: (isNew ? "필기와 같은지 비교하세요. " : "") + "원자에서 끌면 선이 그려지고, 선을 터치하면 단일·이중·삼중으로 바뀝니다."
-        case .erase: "지울 원자나 선을 터치하세요."
-        case .charge: "전하를 바꿀 원자를 터치하세요."
-        case .element: "원자를 터치하면 이 원소로 바뀌고, 원자에서 끌면 새로 붙습니다."
-        case .group: "끝에 있는 원자를 터치하면 이 묶음으로 바뀌고, 다른 원자를 터치하거나 원자에서 끌면 새로 붙습니다."
-        }
+        if isErasing { return "지울 원자나 선을 터치하세요." }
+        return (isNew ? "필기와 같은지 비교하세요. " : "")
+            + "원자나 고리 안의 숫자를 터치하면 바꿀 수 있고, 선을 터치하면 단일·이중·삼중으로 바뀝니다. "
+            + "원자에서 선을 그으면 새로 붙고, 원자 위에 N이나 OH처럼 쓰면 바뀝니다."
     }
 
     private var palette: some View {
-        VStack(spacing: 4) {
-            row {
-                tool("선", .line, icon: "pencil.line")
-                tool("지우개", .erase, icon: "eraser")
-                tool("전하 +1", .charge(1), icon: "plus.circle")
-                tool("전하 −1", .charge(-1), icon: "minus.circle")
-                Button("모양 정리") { change("clean", 0) }.padding(.horizontal, 8).frame(height: 44)
+        HStack(spacing: 16) {
+            Button {
+                isErasing.toggle()
+                forgetWriting()
+            } label: {
+                Label("지우개", systemImage: "eraser")
+                    .padding(.horizontal, 12)
+                    .frame(height: 44)
+                    .background(isErasing ? Color.blue.opacity(0.2) : .clear, in: .rect(cornerRadius: 8))
+                    .contentShape(.rect)
             }
-            row { ForEach(symbols, id: \.self) { tool($0, .element($0)) } }
-            row { ForEach(groups, id: \.0) { tool($0.0, .group($0.1)) } }
+            .accessibilityAddTraits(isErasing ? .isSelected : [])
+            Button("모양 정리") {
+                forgetWriting()
+                change("clean", 0)
+            }
+            .frame(height: 44)
         }
+        .foregroundStyle(.black)
         .padding(.vertical, 8)
     }
 
-    private func row(@ViewBuilder content: () -> some View) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 4, content: content).padding(.horizontal, 12) }
+    @ViewBuilder private func options(for part: Part) -> some View {
+        switch part {
+        case .atom(let index): atomOptions(index)
+        // Asked once more while it closes, when the ring can be gone.
+        case .ring(let index): if rings.indices.contains(index) { ringOptions(index) }
+        case .bond: EmptyView()
+        }
     }
 
-    private func tool(_ name: String, _ kind: Brush, icon: String? = nil) -> some View {
-        Button { brush = kind } label: {
-            Group {
-                if let icon { Image(systemName: icon) } else { Text(name) }
+    private func atomOptions(_ index: Int) -> some View {
+        let isEnd = structure.bonds.filter { $0.from == index || $0.to == index }.count == 1
+        let columns = Array(repeating: GridItem(.fixed(60), spacing: 6), count: 5)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("이 원자를 바꾸기").font(.headline)
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(AtomLabel.elements, id: \.self) { symbol in option(symbol) { change("element", index, symbol) } }
             }
-            .frame(minWidth: 28)
-            .padding(.horizontal, 8)
-            .frame(height: 44)
-            .background(brush == kind ? Color.blue.opacity(0.2) : .clear, in: .rect(cornerRadius: 8))
-            .contentShape(.rect)
+            Text(isEnd ? "이 자리를 바꾸기" : "이 원자에 붙이기").font(.headline)
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(AtomLabel.groups, id: \.0) { group in option(group.0) { change("group", index, group.1) } }
+            }
+            Divider()
+            HStack(spacing: 6) {
+                option("전하 +1") { change("charge", index, 1) }
+                option("전하 −1") { change("charge", index, -1) }
+                option("지우기") { change("removeAtom", index) }
+            }
         }
-        .foregroundStyle(.black)
-        .accessibilityLabel(name)
-        .accessibilityAddTraits(brush == kind ? .isSelected : [])
+        .padding()
+        .frame(width: 356)
+    }
+
+    private func ringOptions(_ index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("고리 크기").font(.headline)
+            HStack(spacing: 6) {
+                ForEach(3..<8) { size in
+                    option("\(size)각형") { change("ring", index, size) }
+                        .disabled(size == rings[index].count || Chemistry.change(structure, "ring", index, size) == nil)
+                }
+            }
+        }
+        .padding()
+        .frame(width: 400)
+    }
+
+    private func option(_ name: String, _ action: @escaping () -> Void) -> some View {
+        Button {
+            menu = nil
+            action()
+        } label: {
+            Text(name).frame(maxWidth: .infinity).frame(height: 44).contentShape(.rect)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle)
+        .controlSize(.mini)
     }
 
     private func editor(in room: CGSize) -> some View {
@@ -294,27 +371,49 @@ struct StructureView: View {
         }
         return ZStack(alignment: .topLeading) {
             Image(uiImage: picture).offset(x: corner.x, y: corner.y).accessibilityHidden(true)
-            if let drag, let line = newBond(of: drag, on: sheet) {
+            if let line = newBond(of: stroke, on: sheet) {
                 Path { path in
                     path.move(to: sheet.points[line.from])
                     path.addLine(to: line.end)
                 }
                 .stroke(.blue, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 Circle().fill(.blue.opacity(0.3)).frame(width: fontSize * 1.2, height: fontSize * 1.2).position(line.end)
+            } else if !isErasing {
+                Path { $0.addLines(stroke) }.stroke(.blue, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            }
+            Path { path in
+                for line in words.flatMap(\.strokes) { path.addLines(line) }
+            }
+            .stroke(.blue, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            ForEach(rings.indices, id: \.self) { index in
+                Text("\(rings[index].count)")
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                    .frame(width: 24, height: 24)
+                    .background(.blue.opacity(0.1), in: .circle)
+                    .position(middle(of: rings[index], sheet))
+                    .accessibilityHidden(true)
+                part("고리 \(index + 1), \(rings[index].count)각형", .ring(index), on: sheet)
             }
             ForEach(structure.atoms.indices, id: \.self) { index in
-                part("원자 \(index + 1), \(structure.atoms[index].label)", at: sheet.points[index]) { touchAtom(index) }
+                part("원자 \(index + 1), \(structure.atoms[index].label)", .atom(index), on: sheet)
             }
             ForEach(structure.bonds.indices, id: \.self) { index in
-                part("결합 \(index + 1), \(structure.bonds[index].order)중", at: middle(index, sheet)) { touchBond(index) }
+                part("결합 \(index + 1), \(structure.bonds[index].order)중", .bond(index), on: sheet)
             }
         }
         .frame(width: room.width, height: room.height, alignment: .topLeading)
         .contentShape(.rect)
         .gesture(
             DragGesture(minimumDistance: 0)
-                .updating($drag) { value, drag, _ in drag = value }
-                .onEnded { finish($0, on: sheet) })
+                .onChanged { value in
+                    if stroke.first != value.startLocation {
+                        pause?.cancel()
+                        stroke = [value.startLocation]
+                    }
+                    stroke.append(value.location)
+                }
+                .onEnded { _ in finish(on: sheet) })
     }
 
     /// Where the atoms are on the screen.
@@ -324,90 +423,142 @@ struct StructureView: View {
         /// Fingers are wide, also when the structure is small.
         var reach: CGFloat { max(fontSize, 24) }
 
-        func atom(near point: CGPoint) -> (index: Int, distance: CGFloat)? {
+        func atom(near point: CGPoint, within far: CGFloat = 1) -> Int? {
             let nearest = points.indices
                 .map { (index: $0, distance: hypot(points[$0].x - point.x, points[$0].y - point.y)) }
                 .min { $0.distance < $1.distance }
-            guard let nearest, nearest.distance < reach else { return nil }
-            return nearest
+            guard let nearest, nearest.distance < reach * far else { return nil }
+            return nearest.index
         }
     }
 
-    private func middle(_ bond: Int, _ sheet: Sheet) -> CGPoint {
-        let (a, b) = (sheet.points[structure.bonds[bond].from], sheet.points[structure.bonds[bond].to])
-        return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+    private func middle(of atoms: [Int], _ sheet: Sheet) -> CGPoint {
+        let sum = atoms.reduce(CGPoint.zero) { CGPoint(x: $0.x + sheet.points[$1].x, y: $0.y + sheet.points[$1].y) }
+        return CGPoint(x: sum.x / CGFloat(atoms.count), y: sum.y / CGFloat(atoms.count))
     }
 
-    /// The touches go to the sheet, this is what VoiceOver finds.
-    private func part(_ name: String, at point: CGPoint, action: @escaping () -> Void) -> some View {
+    private func place(of part: Part, on sheet: Sheet) -> CGPoint {
+        switch part {
+        case .atom(let index): sheet.points[index]
+        case .bond(let index): middle(of: [structure.bonds[index].from, structure.bonds[index].to], sheet)
+        case .ring(let index): middle(of: rings[index], sheet)
+        }
+    }
+
+    /// The touches go to the sheet. This is what VoiceOver finds and where the menu opens.
+    private func part(_ name: String, _ part: Part, on sheet: Sheet) -> some View {
         Color.clear.frame(width: 24, height: 24)
             .accessibilityElement()
             .accessibilityLabel(name)
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction(.default, action)
-            .position(point)
+            .accessibilityAction { touch(part) }
             .allowsHitTesting(false)
+            .popover(isPresented: Binding(get: { menu == part }, set: { if !$0, menu == part { menu = nil } })) {
+                options(for: part).environment(\.colorScheme, .light).presentationBackground(.white)
+            }
+            .position(place(of: part, on: sheet))
     }
 
-    /// The bond that a drag draws: to another atom, or to a new one.
-    private func newBond(of drag: DragGesture.Value, on sheet: Sheet) -> (from: Int, to: Int?, angle: CGFloat, end: CGPoint)? {
-        switch brush {
-        case .line, .element, .group: break
-        case .erase, .charge: return nil
-        }
-        guard hypot(drag.translation.width, drag.translation.height) > 12,
-              let from = sheet.atom(near: drag.startLocation)?.index else { return nil }
+    /// The bond that a line draws: to another atom, or to a new one. Letters stay around their atom.
+    private func newBond(of stroke: [CGPoint], on sheet: Sheet) -> (from: Int, to: Int?, angle: CGFloat, end: CGPoint)? {
+        guard !isErasing, let first = stroke.first, let last = stroke.last, let from = sheet.atom(near: first) else { return nil }
         let start = sheet.points[from]
-        if let to = sheet.atom(near: drag.location)?.index {
-            guard to != from else { return nil }
-            return (from, to, 0, sheet.points[to])
-        }
+        let length = zip(stroke, stroke.dropFirst()).reduce(CGFloat(0)) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+        guard hypot(last.x - start.x, last.y - start.y) > 1.2 * sheet.fontSize,
+              length < 1.3 * hypot(last.x - first.x, last.y - first.y) else { return nil }
+        if let to = sheet.atom(near: last), to != from { return (from, to, 0, sheet.points[to]) }
         let step = CGFloat.pi / 12
-        let angle = (atan2(drag.location.y - start.y, drag.location.x - start.x) / step).rounded() * step
-        let length = 2 * sheet.fontSize
-        return (from, nil, angle, CGPoint(x: start.x + length * cos(angle), y: start.y + length * sin(angle)))
+        let angle = (atan2(last.y - start.y, last.x - start.x) / step).rounded() * step
+        let far = 2 * sheet.fontSize
+        return (from, nil, angle, CGPoint(x: start.x + far * cos(angle), y: start.y + far * sin(angle)))
     }
 
-    private func finish(_ drag: DragGesture.Value, on sheet: Sheet) {
-        if let line = newBond(of: drag, on: sheet) {
-            if let to = line.to { return change("connect", line.from, to) }
-            var new: [String: Any] = ["group": "C", "angle": Double(line.angle)]
-            if case .element(let symbol) = brush { new["element"] = symbol }
-            if case .group(let group) = brush { new["group"] = group }
-            return change("attach", line.from, new)
+    private func finish(on sheet: Sheet) {
+        let line = stroke
+        stroke = []
+        guard !line.isEmpty else { return }
+        let area = bounds(of: line), center = CGPoint(x: area.midX, y: area.midY)
+        if let bond = newBond(of: line, on: sheet) {
+            if let to = bond.to {
+                change("connect", bond.from, to)
+            } else {
+                change("attach", bond.from, ["group": "C", "angle": Double(bond.angle)] as [String: Any])
+            }
+            return readSoon()
         }
-        guard hypot(drag.translation.width, drag.translation.height) <= 12 else { return }
-        let point = drag.startLocation
-        let atom = sheet.atom(near: point)
-        let bond = structure.bonds.indices
-            .map { (index: $0, distance: hypot(middle($0, sheet).x - point.x, middle($0, sheet).y - point.y)) }
+        let room = -sheet.fontSize
+        if let index = words.firstIndex(where: { $0.area.insetBy(dx: room, dy: room).contains(center) }) {
+            words[index].strokes.append(line)
+            return readSoon()
+        }
+        guard max(area.width, area.height) > 12 else {
+            // After reading, the parts are in other places.
+            if !words.isEmpty { readWords() } else if let part = self.part(at: center, on: sheet) { touch(part) }
+            return
+        }
+        if !isErasing, let atom = sheet.atom(near: center, within: 1.5) {
+            isUnread = false
+            if let index = words.firstIndex(where: { $0.atom == atom }) {
+                words[index].strokes.append(line)
+            } else {
+                words.append(Word(atom: atom, strokes: [line]))
+            }
+        }
+        readSoon()
+    }
+
+    private func part(at point: CGPoint, on sheet: Sheet) -> Part? {
+        let parts = structure.atoms.indices.map(Part.atom) + structure.bonds.indices.map(Part.bond) + rings.indices.map(Part.ring)
+        let nearest = parts
+            .map { part in
+                let place = self.place(of: part, on: sheet)
+                return (part: part, distance: hypot(place.x - point.x, place.y - point.y))
+            }
             .min { $0.distance < $1.distance }
-        if let bond, bond.distance < min(atom?.distance ?? .infinity, sheet.reach) {
-            touchBond(bond.index)
-        } else if let atom {
-            touchAtom(atom.index)
+        guard let nearest, nearest.distance < sheet.reach else { return nil }
+        return nearest.part
+    }
+
+    private func touch(_ part: Part) {
+        isUnread = false
+        switch part {
+        case .atom(let index): if isErasing { change("removeAtom", index) } else { menu = part }
+        case .bond(let index): change(isErasing ? "removeBond" : "nextOrder", index)
+        case .ring: if !isErasing { menu = part }
         }
     }
 
-    private func touchAtom(_ index: Int) {
-        switch brush {
-        case .line: break
-        case .erase: change("removeAtom", index)
-        case .charge(let by): change("charge", index, by)
-        case .element(let symbol): change("element", index, symbol)
-        case .group(let group): change("group", index, group)
+    private func readSoon() {
+        guard !words.isEmpty else { return }
+        pause = Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled { readWords() }
         }
     }
 
-    private func touchBond(_ index: Int) {
-        switch brush {
-        case .charge: break
-        case .erase: change("removeBond", index)
-        case .line, .element, .group: change("nextOrder", index)
+    private func forgetWriting() {
+        pause?.cancel()
+        words = []
+        isUnread = false
+    }
+
+    /// False when something could not be read.
+    @discardableResult private func readWords() -> Bool {
+        let written = words
+        forgetWriting()
+        // From the last atom, because a group that takes the place of an atom moves up the atoms after it.
+        for word in written.sorted(by: { $0.atom > $1.atom }) {
+            if let label = AtomLabel.change(for: word.strokes) {
+                change(label.name, word.atom, label.value)
+            } else {
+                isUnread = true
+                if written.count == 1 { menu = .atom(word.atom) }
+            }
         }
+        return !isUnread
     }
 
     private func change(_ name: String, _ index: Int, _ value: Any = 0) {
-        if let changed = Chemistry.change(structure, name, index, value) { steps.append(changed) }
+        if let changed = Chemistry.change(structure, name, index, value) { steps.append(Step(changed)) }
     }
 }
