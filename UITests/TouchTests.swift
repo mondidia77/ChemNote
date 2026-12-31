@@ -742,6 +742,9 @@ final class TouchTests: XCTestCase {
             """)
     }
 
+    func testProbePageStroke() throws { try probe("pagestroke") }
+    func testProbeTurn() throws { try probe("turn") }
+    func testProbeTwice() throws { try probe("twice") }
     func testProbeEdit() throws { try probe("edit") }
     func testProbeTool() throws { try probe("tool") }
     func testProbeInkFirst() throws { try probe("inkfirst") }
@@ -776,30 +779,36 @@ final class TouchTests: XCTestCase {
         if !pen.isSelected { pen.tap() }
         let frame = try XCTUnwrap(formula.layout?.frame)
         if kind == "inkfirst" { place(100, 250).press(forDuration: 0.05, thenDragTo: place(300, 300)) }
-        if kind == "edit" || kind == "inkfirst" {
+        let sheet = app.navigationBars["구조식 그리기"]
+        if kind == "turn" {
             place(frame.midX, frame.midY).tap()
-            let edit = app.descendants(matching: .any)["편집"].firstMatch
-            XCTAssertTrue(edit.waitForExistence(timeout: 5))
-            edit.tap()
-            XCTAssertTrue(app.navigationBars["구조식 편집"].waitForExistence(timeout: 5))
-            sleep(1)
-            app.buttons["취소"].firstMatch.tap()
-            XCTAssertTrue(app.navigationBars["구조식 편집"].waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["편집"].firstMatch.waitForExistence(timeout: 5))
+            place(frame.minX - 8, frame.maxY + 8).press(forDuration: 0.1, thenDragTo: place(frame.minX, frame.minY - 20))
+            app.buttons["구조식 그리기"].firstMatch.tap()
+            app.buttons["펜"].firstMatch.tap()
         } else {
             app.buttons["구조식 그리기"].firstMatch.tap()
-            if kind == "draw" {
-                place(600, 200).tap()
-                XCTAssertTrue(app.buttons["벤젠"].firstMatch.waitForExistence(timeout: 5))
-                app.buttons["벤젠"].firstMatch.tap()
+            if kind == "twice" {
+                for _ in 1...2 {
+                    place(700, 200).tap()
+                    XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+                    sleep(1)
+                    app.buttons["취소"].firstMatch.tap()
+                    XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+                }
+            } else {
+                place(300, 400).press(forDuration: 0.05, thenDragTo: place(420, 460))
+                XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+                sleep(1)
                 app.buttons["완료"].firstMatch.tap()
-                XCTAssertTrue(app.navigationBars["구조식 그리기"].waitForNonExistence(timeout: 5))
+                XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
             }
             app.buttons["펜"].firstMatch.tap()
         }
         sleep(1)
-        place(100, 400).press(forDuration: 0.05, thenDragTo: place(400, 400))
+        place(600, 450).press(forDuration: 0.05, thenDragTo: place(900, 450))
         shoot("1 level")
-        place(100, 450).press(forDuration: 0.05, thenDragTo: place(400, 500))
+        place(600, 500).press(forDuration: 0.05, thenDragTo: place(900, 550))
         shoot("2 slanted")
         sleep(4)
         shoot("3 later")

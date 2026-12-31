@@ -14,9 +14,9 @@ jobs:
       matrix:
         include:
           - part: a
-            tests: "-only-testing:ChemNoteUITests/TouchTests/testProbeEdit -only-testing:ChemNoteUITests/TouchTests/testProbeTool -only-testing:ChemNoteUITests/TouchTests/testProbeInkFirst"
+            tests: "-test-iterations 2 -only-testing:ChemNoteUITests/TouchTests/testDrawsStructuresAndErasesWide"
           - part: b
-            tests: "-only-testing:ChemNoteUITests/TouchTests/testProbeDraw -only-testing:ChemNoteUITests/TouchTests/testProbeEditFixed -only-testing:ChemNoteUITests/TouchTests/testProbeDrawFixed"
+            tests: "-only-testing:ChemNoteUITests/TouchTests/testProbePageStroke -only-testing:ChemNoteUITests/TouchTests/testProbeTurn -only-testing:ChemNoteUITests/TouchTests/testProbeTwice"
     steps:
       - uses: actions/checkout@v7
       - name: Generate the Xcode project
