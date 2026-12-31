@@ -191,6 +191,8 @@ struct NoteCanvas: UIViewRepresentable {
         private let cornerMark = CAShapeLayer()
         /// Picks a shape with a finger while the Pencil writes.
         private let shapeTap = UITapGestureRecognizer()
+        /// A finger resting beside everything offers to paste there.
+        private let pasteHold = UILongPressGestureRecognizer()
         /// The corners a line can be joined to while it is dragged with the shape tool.
         private var vertices: [CGPoint] = []
         private var drawPage: (CGRect, CGContext) -> Void = { _, _ in }
@@ -311,6 +313,10 @@ struct NoteCanvas: UIViewRepresentable {
             shapeTap.cancelsTouchesInView = false
             shapeTap.delegate = self
             canvas.addGestureRecognizer(shapeTap)
+            pasteHold.addTarget(self, action: #selector(pasteHeld))
+            pasteHold.allowedTouchTypes = shapeTap.allowedTouchTypes
+            pasteHold.delegate = self
+            canvas.addGestureRecognizer(pasteHold)
             // Otherwise a palm that lands first keeps the Pencil's touches away from it.
             hold.requiresExclusiveTouchType = false
             canvas.addGestureRecognizer(hold)
@@ -375,7 +381,7 @@ struct NoteCanvas: UIViewRepresentable {
         /// Remembers the text here, because the finger may have left the handle once the drag is recognized.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             let point = touch.location(in: layer)
-            if gesture == shapeTap { return true }
+            if gesture == shapeTap || gesture == pasteHold { return true }
             if gesture == lasso, gesture.numberOfTouches == 0 { lassoStart = point }
             // Beside the texts a single tap then does not have to wait for a second one.
             if gesture == doubleTap { return text(at: point) != nil }
@@ -423,7 +429,7 @@ struct NoteCanvas: UIViewRepresentable {
             pick([])
             if let tape = tape(at: point) { return touch(tape) }
             let formula = text(at: point)?.formula
-            if isShaping || isLassoing, formula == nil, pickShape(at: point) { return }
+            if isShaping || isLassoing, formula == nil, pickShape(at: point) { return showMenu(at: point) }
             // The first tap beside a shape only lets go of it.
             if isShaping, formula == nil, !hadPicked, let canvas = layer.superview as? PKCanvasView {
                 // Looks the same size at every zoom.
@@ -431,8 +437,7 @@ struct NoteCanvas: UIViewRepresentable {
                     at: point, size: min(120 / canvas.zoomScale, parent.pageSize.width / 2), on: parent.pageSize))
             }
             if isLassoing, formula == nil, UIPasteboard.general.contains(pasteboardTypes: [Self.inkType]) {
-                pastePoint = point
-                showMenu(at: point)
+                showPasteMenu(at: point)
             }
             if isTyping, formula == nil { type(at: point) }
             guard let formula, let frame = formula.layout?.frame else { return }
@@ -440,9 +445,24 @@ struct NoteCanvas: UIViewRepresentable {
             showMenu(at: CGPoint(x: frame.midX, y: frame.minY))
         }
 
-        @objc private func shapeTapped() { _ = pickShape(at: shapeTap.location(in: layer)) }
+        @objc private func shapeTapped() {
+            let point = shapeTap.location(in: layer)
+            if pickShape(at: point) { showMenu(at: point) }
+        }
+
+        @objc private func pasteHeld() {
+            guard pasteHold.state == .began else { return }
+            pick([])
+            parent.selected = nil
+            showPasteMenu(at: pasteHold.location(in: layer))
+        }
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            if gesture == pasteHold {
+                let point = pasteHold.location(in: layer)
+                return picked?.area.contains(point) != true && !isOnPickedHandle(point) && tape(at: point) == nil && text(at: point) == nil
+                    && (UIPasteboard.general.contains(pasteboardTypes: [Self.inkType]) || UIPasteboard.general.hasStrings)
+            }
             guard gesture == shapeTap, let canvas = layer.superview as? PKCanvasView else { return true }
             let point = shapeTap.location(in: layer)
             // Those have their own taps.
@@ -452,7 +472,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         /// On a shape the canvas must not open its own menu.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            gesture == shapeTap && other is UITapGestureRecognizer
+            gesture == shapeTap && other is UITapGestureRecognizer || gesture == pasteHold && other is UILongPressGestureRecognizer
         }
 
         /// Picks the shape at a point, to be moved and resized.
@@ -468,33 +488,41 @@ struct NoteCanvas: UIViewRepresentable {
             menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
         }
 
+        private func showPasteMenu(at point: CGPoint) {
+            pastePoint = point
+            menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: "paste" as NSString, sourcePoint: point))
+        }
+
         func editMenuInteraction(
             _ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
+            if configuration.identifier as? String == "paste" {
+                return UIMenu(children: [UIAction(title: "붙여넣기") { [weak self] _ in self?.paste() }])
+            }
             if picked != nil { return pickedMenu }
             if let quote {
                 return UIMenu(children: [UIAction(title: "복사") { _ in UIPasteboard.general.string = quote.text }])
             }
-            guard let formula = parent.formulas.first(where: { $0.id == parent.selected }) else {
-                return isLassoing ? UIMenu(children: [UIAction(title: "붙여넣기") { [weak self] _ in self?.paste() }]) : nil
-            }
+            guard let formula = parent.formulas.first(where: { $0.id == parent.selected }) else { return nil }
             func item(_ title: String, _ action: TextAction, _ attributes: UIMenuElement.Attributes = []) -> UIAction {
                 UIAction(title: title, attributes: attributes) { [weak self] _ in self?.parent.onAction(action, formula) }
             }
+            let copyItem = UIAction(title: "복사") { [weak self] _ in self?.copy(PKDrawing(), [formula]) }
             if formula.structure != nil {
-                return UIMenu(children: [item("SMILES 복사", .copy), item("삭제", .delete, .destructive)])
+                return UIMenu(children: [copyItem, item("SMILES 복사", .copy), item("삭제", .delete, .destructive)])
             }
             let isTyped = formula.area == nil
             return UIMenu(children: [UIAction(title: "수정") { [weak self] _ in self?.edit(formula.id) }]
                 + (isTyped ? [] : [item("필기로 되돌리기", .restoreInk)])
-                + [item("글꼴", .pickFont), item("복사", .copy), item("삭제", .delete, .destructive)])
+                + [item("글꼴", .pickFont), copyItem, item("삭제", .delete, .destructive)])
         }
 
         /// Keeps the menu beside the text instead of on it.
         func editMenuInteraction(
             _ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration
         ) -> CGRect {
+            if configuration.identifier as? String == "paste" { return CGRect(origin: configuration.sourcePoint, size: .zero) }
             if let area = picked?.area ?? quote?.area, let canvas = layer.superview {
                 // Only the visible part, or the menu of a large selection would be off the screen.
                 let visible = layer.convert(canvas.bounds, from: canvas).intersection(area)
@@ -527,15 +555,19 @@ struct NoteCanvas: UIViewRepresentable {
 
         /// Starts a new text whose first line is at the point.
         private func type(at point: CGPoint) {
-            guard let canvas = layer.superview as? UIScrollView else { return }
+            guard let formula = typed("", at: point) else { return }
+            parent.formulas = parent.formulas.filter { !$0.isBlankTyping } + [formula]
+            edit(formula.id)
+        }
+
+        private func typed(_ text: String, at point: CGPoint) -> Formula? {
+            guard let canvas = layer.superview as? UIScrollView else { return nil }
             let right = min(canvas.bounds.maxX / canvas.zoomScale, parent.pageSize.width)
             // Looks the same size at every zoom.
             let size = min(max(24 / canvas.zoomScale, 12), 60)
             let corner = CGPoint(x: point.x, y: max(point.y - size * 0.6, 0))
-            let formula = Formula(
-                text: "", ink: PKDrawing(), origin: corner, fontSize: size, wrapWidth: max(right - point.x - 16, 120))
-            parent.formulas = parent.formulas.filter { !$0.isBlankTyping } + [formula]
-            edit(formula.id)
+            return Formula(
+                text: text, ink: PKDrawing(), origin: corner, fontSize: size, wrapWidth: max(right - point.x - 16, 120))
         }
 
         private func edit(_ id: UUID) {
@@ -570,6 +602,7 @@ struct NoteCanvas: UIViewRepresentable {
             for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
             lasso.isEnabled = editing == nil && (isPicking || isWriting)
             shapeTap.isEnabled = editing == nil && isWriting && !parent.fingerDraws
+            pasteHold.isEnabled = editing == nil && (isWriting && !parent.fingerDraws || isLassoing || isShaping || isTyping)
             let drawing: [UITouch.TouchType] = parent.fingerDraws ? [.direct, .indirectPointer, .pencil] : [.pencil]
             let selecting: [UITouch.TouchType] = parent.tools.kind == .select || isShaping || isWriting ? [.direct, .indirectPointer, .pencil] : drawing
             lasso.allowedTouchTypes = selecting.map { NSNumber(value: $0.rawValue) }
@@ -1100,16 +1133,6 @@ struct NoteCanvas: UIViewRepresentable {
                     if let ink = self?.pickedInk { action(ink) }
                 }
             }
-            func copy(_ ink: PKDrawing) {
-                var item: [String: Any] = [Self.inkType: ink.dataRepresentation()]
-                let texts = pickedTexts.compactMap(\.copy)
-                if !texts.isEmpty {
-                    item[Self.textsType] = try? JSONEncoder().encode(texts)
-                    // For other apps.
-                    item[UTType.utf8PlainText.identifier] = texts.map(\.text).joined(separator: "\n")
-                }
-                UIPasteboard.general.setItems([item])
-            }
             func remove() {
                 let texts = pickedTexts.map { ($0.id, nil as Formula?) }
                 if let rest = inkBesidePicked { change(rest, texts: Dictionary(uniqueKeysWithValues: texts)) }
@@ -1129,8 +1152,8 @@ struct NoteCanvas: UIViewRepresentable {
             // Short enough to show everything at once.
             let others: [UIMenuElement] = [
                 UIMenu(title: "캡처", children: captures),
-                item("잘라내기") { copy($0); remove() },
-                item("복사") { copy($0) },
+                item("잘라내기") { [weak self] in self?.copy($0, self?.pickedTexts ?? []); remove() },
+                item("복사") { [weak self] in self?.copy($0, self?.pickedTexts ?? []) },
                 item("복제") { [weak self] ink in
                     guard let self, let all = picked?.drawing else { return }
                     add(ink, pickedTexts.compactMap(\.copy), movedBy: CGPoint(x: 30, y: 30), to: all)
@@ -1148,10 +1171,33 @@ struct NoteCanvas: UIViewRepresentable {
             layer.window?.rootViewController?.present(sheet, animated: true)
         }
 
+        private func copy(_ ink: PKDrawing, _ texts: [Formula]) {
+            var item: [String: Any] = [Self.inkType: ink.dataRepresentation()]
+            let texts = texts.compactMap(\.copy)
+            if !texts.isEmpty {
+                item[Self.textsType] = try? JSONEncoder().encode(texts)
+                // For other apps.
+                item[UTType.utf8PlainText.identifier] = texts.map(\.text).joined(separator: "\n")
+            }
+            UIPasteboard.general.setItems([item])
+        }
+
         private func paste() {
-            guard let canvas = layer.superview as? PKCanvasView,
-                  let data = UIPasteboard.general.data(forPasteboardType: Self.inkType),
-                  let ink = try? PKDrawing(data: data) else { return }
+            guard let canvas = layer.superview as? PKCanvasView else { return }
+            defer {
+                // The text tool only moves texts, so nothing else stays picked there.
+                if isTyping, let picked {
+                    pick([])
+                    parent.selected = picked.texts.last
+                }
+            }
+            guard let data = UIPasteboard.general.data(forPasteboardType: Self.inkType), let ink = try? PKDrawing(data: data) else {
+                // From another app.
+                if let text = UIPasteboard.general.string, !text.allSatisfy(\.isWhitespace), let formula = typed(text, at: pastePoint) {
+                    add(PKDrawing(), [formula], to: canvas.drawing)
+                }
+                return
+            }
             let texts = UIPasteboard.general.data(forPasteboardType: Self.textsType)
                 .flatMap { try? JSONDecoder().decode([Formula].self, from: $0) } ?? []
             let area = (ink.strokes.map(\.renderBounds) + texts.compactMap { $0.layout?.frame }).reduce(CGRect.null) { $0.union($1) }

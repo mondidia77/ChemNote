@@ -177,7 +177,7 @@ struct ToolBar: View {
                     .pickerStyle(.segmented)
                     .fixedSize()
                 case .lasso:
-                    hint("감싸면 변환·캡처·복사 메뉴가 나옵니다. 올가미를 한 번 더 누르면 모양을 고릅니다.")
+                    hint("감싸면 변환·캡처·복사 메뉴가 나오고, 빈 곳을 길게 누르면 붙여넣습니다. 올가미를 한 번 더 누르면 모양을 고릅니다.")
                 case .text:
                     EmptyView()
                 case .tape:

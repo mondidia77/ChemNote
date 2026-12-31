@@ -673,6 +673,80 @@ final class TouchTests: XCTestCase {
         shoot("p7 let go")
     }
 
+    func testCopiesAndPastesByTouch() throws {
+        continueAfterFailure = false
+        let structure = Structure(
+            atoms: [
+                .init(x: 0, y: 0, label: "HO", charge: 0, hydrogens: 1, bonds: 1, hasTooManyBonds: false),
+                .init(x: 1, y: 0.5, label: "", charge: 0, hydrogens: 2, bonds: 2, hasTooManyBonds: false),
+                .init(x: 2, y: 0, label: "", charge: 0, hydrogens: 3, bonds: 1, hasTooManyBonds: false)
+            ],
+            bonds: [.init(from: 0, to: 1, order: 1, side: 0, wedge: 0), .init(from: 1, to: 2, order: 1, side: 0, wedge: 0)],
+            smiles: "CCO", molfile: "")
+        let note = Note(title: "Copies", formulas: [
+            Formula(text: "H₂O", ink: PKDrawing(), origin: CGPoint(x: 100, y: 80), fontSize: 30),
+            Formula(text: "CCO", ink: PKDrawing(), origin: CGPoint(x: 300, y: 80), fontSize: 20, structure: structure)
+        ])
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+        app.launchArguments = ["-fingerDraws", "<false/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["note"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func place(_ point: CGPoint) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y))
+        }
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func item(_ name: String) -> XCUIElement { app.descendants(matching: .any)[name].firstMatch }
+        func copy(_ point: CGPoint, _ name: String) {
+            place(point).tap()
+            XCTAssertTrue(item("복사").waitForExistence(timeout: 5), name)
+            shoot("\(name) copy")
+            UIPasteboard.general.items = []
+            item("복사").tap()
+            sleep(1)
+            XCTAssertEqual(UIPasteboard.general.numberOfItems, 1, name)
+        }
+        func paste(_ point: CGPoint, _ name: String) {
+            place(point).press(forDuration: 1)
+            XCTAssertTrue(item("붙여넣기").waitForExistence(timeout: 5), name)
+            shoot("\(name) menu")
+            item("붙여넣기").tap()
+            shoot("\(name) pasted")
+        }
+
+        // The Pencil's tools, where a finger only touches.
+        if !app.buttons["펜"].firstMatch.isSelected { app.buttons["펜"].firstMatch.tap() }
+        let frames = note.formulas.compactMap { $0.layout?.frame }
+        copy(CGPoint(x: frames[0].midX, y: frames[0].midY), "c1 text")
+        paste(CGPoint(x: 150, y: 300), "c1 text")
+        copy(CGPoint(x: frames[1].midX, y: frames[1].midY), "c2 structure")
+        paste(CGPoint(x: 400, y: 300), "c2 structure")
+        app.buttons["도형"].firstMatch.tap()
+        place(CGPoint(x: 700, y: 120)).tap()
+        sleep(1)
+        place(CGPoint(x: 1000, y: 550)).tap()
+        sleep(1)
+        // On the left side of the hexagon.
+        copy(CGPoint(x: 700 - 52, y: 120), "c3 shape")
+        paste(CGPoint(x: 700, y: 400), "c3 shape")
+        app.buttons["텍스트"].firstMatch.tap()
+        UIPasteboard.general.string = "from another app"
+        paste(CGPoint(x: 150, y: 500), "c4 string")
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
+        if allow.waitForExistence(timeout: 3) { allow.tap() }
+        XCTAssertTrue(app.buttons["글꼴과 크기"].waitForExistence(timeout: 5))
+        shoot("c5 all")
+    }
+
     func testStraightensOnShortAndLongPDFs() throws {
         for count in [1, 150] {
             let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
