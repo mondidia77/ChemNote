@@ -238,9 +238,8 @@ struct StructureView: View {
     /// Reads the words when the hand rests.
     @State private var pause: Task<Void, Never>?
     @State private var isUnread = false
-    @State private var isTurning = false
-    /// In degrees, until the choice of the angle is closed.
-    @State private var angle = 0.0
+    /// How far the handle has turned it so far.
+    @State private var angle = CGFloat(0)
 
     private struct Step {
         let structure: Structure
@@ -254,7 +253,7 @@ struct StructureView: View {
 
     private var structure: Structure {
         let now = steps[steps.count - 1].structure
-        return angle == 0 ? now : now.turned(by: angle * .pi / 180)
+        return angle == 0 ? now : now.turned(by: angle)
     }
     private var rings: [[Int]] { steps[steps.count - 1].rings }
     private var isNew: Bool { draft.handwriting != nil }
@@ -302,7 +301,6 @@ struct StructureView: View {
                     Button(isNew ? "노트에 넣기" : "완료") {
                         // Also what was written just now.
                         guard readWords() else { return }
-                        finishTurn()
                         onInsert(structure)
                         dismiss()
                     }
@@ -382,9 +380,6 @@ struct StructureView: View {
                 .frame(width: 150)
                 .onChange(of: way) { forgetWriting() }
                 choice("지우개", icon: "eraser", isOn: isErasing) { toggleEraser() }
-                choice("회전", icon: "rotate.right", isOn: isTurning) { isTurning = !isEmpty }
-                    .popover(isPresented: $isTurning) { turning.environment(\.colorScheme, .light).presentationBackground(.white) }
-                    .onChange(of: isTurning) { if !isTurning { finishTurn() } }
                 choice("모양 정리", icon: "sparkles") { change("clean", 0) }
             }
             if isEmpty {
@@ -436,30 +431,47 @@ struct StructureView: View {
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
-    private var turning: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("회전 각도").font(.headline)
-                Spacer()
-                Text("\(Int(angle.rounded()))°").monospacedDigit()
-            }
-            Slider(value: $angle, in: -180...180, step: 1) { Text("회전 각도") }
-            HStack(spacing: 6) {
-                ForEach([-45, -1, 1, 45], id: \.self) { step in
-                    option(step > 0 ? "+\(step)°" : "−\(-step)°") { angle = remainder(angle + Double(step), 360) }
-                }
-            }
+    /// Turns the structure around its middle, like the one of the shapes on the page.
+    @ViewBuilder private func turnHandle(fontSize: CGFloat, in room: CGSize) -> some View {
+        let now = steps[steps.count - 1].structure
+        let size = now.size(fontSize: fontSize)
+        let middle = CGPoint(x: room.width / 2, y: room.height / 2)
+        let x = -size.width / 2 - 8
+        let y = size.height / 2 + 8
+        if angle != 0 {
+            Rectangle().stroke(.blue, lineWidth: 1).frame(width: -2 * x, height: 2 * y)
+                .rotationEffect(.radians(angle)).position(middle).allowsHitTesting(false)
+            Text("\(Int((angle * 180 / .pi).rounded()))°")
+                .font(.callout.monospacedDigit().bold())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(.blue, in: .rect(cornerRadius: 6))
+                .position(x: middle.x, y: 20)
         }
-        .padding()
-        .frame(width: 320)
-    }
-
-    /// One step to undo, however long the angle was looked for.
-    private func finishTurn() {
-        let degrees = angle
-        guard degrees != 0 else { return }
-        if let turned = Chemistry.change(steps[steps.count - 1].structure, "turn", 0, degrees) { steps.append(Step(turned)) }
-        angle = 0
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 24, height: 24)
+            .background(.blue, in: .circle)
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
+            .accessibilityElement()
+            .accessibilityLabel("회전 손잡이")
+            .accessibilityAdjustableAction { change("turn", 0, $0 == .increment ? 15 : -15) }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named("sheet"))
+                    .onChanged { drag in
+                        forgetWriting()
+                        func direction(_ point: CGPoint) -> CGFloat { atan2(point.y - middle.y, point.x - middle.x) }
+                        angle = remainder(levelTurn(direction(drag.location) - direction(drag.startLocation), from: now.slant), 2 * .pi)
+                    }
+                    .onEnded { _ in
+                        let degrees = Double(angle) * 180 / .pi
+                        angle = 0
+                        if degrees != 0, let turned = Chemistry.change(now, "turn", 0, degrees) { steps.append(Step(turned)) }
+                    })
+            .position(x: middle.x + x * cos(angle) - y * sin(angle), y: middle.y + x * sin(angle) + y * cos(angle))
     }
 
     private func start(with new: Structure?) {
@@ -541,8 +553,8 @@ struct StructureView: View {
 
     private func editor(in room: CGSize) -> some View {
         let unit = structure.size(fontSize: 1)
-        // All of it stays in view, so that dragging never has to scroll.
-        let fontSize = max(min((room.width - 32) / unit.width, (room.height - 32) / unit.height, 36), 8)
+        // All of it stays in view with the handle, so that dragging never has to scroll.
+        let fontSize = max(min((room.width - 60) / unit.width, (room.height - 60) / unit.height, 36), 8)
         let size = structure.size(fontSize: fontSize)
         let corner = CGPoint(x: (room.width - size.width) / 2, y: (room.height - size.height) / 2)
         let sheet = Sheet(
@@ -585,8 +597,10 @@ struct StructureView: View {
             ForEach(structure.bonds.indices, id: \.self) { index in
                 part("결합 \(index + 1), \(structure.bonds[index].order)중", .bond(index), on: sheet)
             }
+            if !isEmpty { turnHandle(fontSize: fontSize, in: room) }
         }
         .frame(width: room.width, height: room.height, alignment: .topLeading)
+        .coordinateSpace(.named("sheet"))
         .contentShape(.rect)
         .gesture(
             DragGesture(minimumDistance: 0)

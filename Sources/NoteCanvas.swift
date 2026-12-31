@@ -80,7 +80,7 @@ enum Conversion {
 
 /// What the menu of a tapped text can ask the editor to do.
 enum TextAction {
-    case restoreInk, pickFont, editStructure, turnStructure, copy, delete
+    case restoreInk, pickFont, editStructure, copy, delete
 }
 
 struct NoteCanvas: UIViewRepresentable {
@@ -540,8 +540,7 @@ struct NoteCanvas: UIViewRepresentable {
             let copyItem = UIAction(title: "복사") { [weak self] _ in self?.copy(PKDrawing(), [formula]) }
             if formula.structure != nil {
                 return UIMenu(children: [
-                    item("편집", .editStructure), item("45° 회전", .turnStructure), copyItem, item("SMILES 복사", .copy),
-                    item("삭제", .delete, .destructive)
+                    item("편집", .editStructure), copyItem, item("SMILES 복사", .copy), item("삭제", .delete, .destructive)
                 ])
             }
             let isTyped = formula.area == nil
@@ -1424,11 +1423,8 @@ struct NoteCanvas: UIViewRepresentable {
                 guard let structure = formula.structure, let frame = formula.layout?.frame else { return }
                 let middle = CGPoint(x: frame.midX, y: frame.midY)
                 func direction(_ point: CGPoint) -> CGFloat { atan2(point.y - middle.y, point.x - middle.x) }
-                let slant = structure.bonds.first.map { bond in
-                    let (a, b) = (structure.atoms[bond.from], structure.atoms[bond.to])
-                    return atan2(b.y - a.y, b.x - a.x)
-                } ?? 0
-                let angle = remainder(levelTurn(direction(pan.location(in: layer)) - direction(grabbed.start), from: slant), 2 * .pi)
+                let angle = remainder(
+                    levelTurn(direction(pan.location(in: layer)) - direction(grabbed.start), from: structure.slant), 2 * .pi)
                 turnedBy = angle
                 let isDone = pan.state == .ended
                 // The library is only asked once, because it is slower than the finger.
@@ -1482,7 +1478,10 @@ struct NoteCanvas: UIViewRepresentable {
                         width: formula.wrapWidth ?? layout.frame.width + layout.fontSize * 2, height: layout.frame.height + layout.fontSize * 1.5)
                 }
                 if formula.id == parent.selected {
-                    outline.frame = SelectionOutline.frame(around: layout.frame)
+                    outline.transform = .identity
+                    // Turns with the structure, so that the handle stays below the finger.
+                    let frame = turnedBy == nil ? layout.frame : grabbed?.formula.layout?.frame ?? layout.frame
+                    outline.frame = SelectionOutline.frame(around: frame)
                     outline.canTurn = formula.structure != nil
                     outline.angle = turnedBy
                     layer.addSubview(outline)
@@ -1591,6 +1590,8 @@ final class SelectionOutline: UIView {
         didSet {
             angleLabel.isHidden = angle == nil
             angleLabel.text = angle.map { "\(Int(($0 * 180 / .pi).rounded()))°" }
+            transform = CGAffineTransform(rotationAngle: angle ?? 0)
+            angleLabel.transform = transform.inverted()
         }
     }
 

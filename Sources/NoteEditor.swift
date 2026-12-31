@@ -248,10 +248,6 @@ struct NoteEditor: View {
         case .editStructure:
             guard let structure = formula.structure else { return }
             draft = StructureDraft(id: formula.id, structure: structure)
-        case .turnStructure:
-            guard let index = note.formulas.firstIndex(where: { $0.id == formula.id }),
-                  let turned = formula.structure.flatMap({ Chemistry.change($0, "turn", 0, 45) }) else { return }
-            note.formulas[index].turn(to: turned, on: note.size)
         case .copy: UIPasteboard.general.string = formula.text
         case .delete:
             updatePage {

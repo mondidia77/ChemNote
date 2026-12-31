@@ -396,17 +396,20 @@ final class TouchTests: XCTestCase {
         app.buttons["그리기"].firstMatch.tap()
         let bond = app.buttons["원자 2, N"].firstMatch, end = app.buttons["원자 1, C"].firstMatch
         let before = CGVector(dx: end.frame.midX - bond.frame.midX, dy: end.frame.midY - bond.frame.midY)
-        app.buttons["회전"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["+45°"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["+45°"].firstMatch.tap()
-        for _ in 1...3 { app.buttons["−1°"].firstMatch.tap() }
-        shoot("s7 turning")
-        app.staticTexts["구조식 확인"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["+45°"].firstMatch.waitForNonExistence(timeout: 5))
+        // The handle goes around the middle of the atoms.
+        let atoms = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '원자'")).allElementsBoundByIndex
+        let places = atoms.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) }
+        let (xs, ys) = (places.map(\.x), places.map(\.y))
+        let middle = CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
+        let handle = app.descendants(matching: .any)["회전 손잡이"].firstMatch
+        let (x, y) = (handle.frame.midX - middle.x, handle.frame.midY - middle.y), angle = CGFloat(37) * .pi / 180
+        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(
+            dx: x * cos(angle) - y * sin(angle) - x, dy: x * sin(angle) + y * cos(angle) - y)))
         shoot("s7 turned")
         let after = CGVector(dx: end.frame.midX - bond.frame.midX, dy: end.frame.midY - bond.frame.midY)
-        // The size can change, the direction is 42 degrees further.
-        XCTAssertEqual(cos(atan2(after.dy, after.dx) - atan2(before.dy, before.dx) - 42 * .pi / 180), 1, accuracy: 0.002)
+        // The size can change, the direction is about 37 degrees further.
+        XCTAssertEqual(cos(atan2(after.dy, after.dx) - atan2(before.dy, before.dx) - angle), 1, accuracy: 0.005)
         app.buttons["모양 정리"].firstMatch.tap()
         shoot("s3 cleaned")
         app.buttons["노트에 넣기"].tap()
@@ -936,14 +939,6 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(app.buttons["원자 3, N"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["취소"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["구조식 편집"].waitForNonExistence(timeout: 5))
-        // Turned where it is, and then back to the size it had for what comes next.
-        for step in 1...4 {
-            place(structurePlace).tap()
-            XCTAssertTrue(item("45° 회전").waitForExistence(timeout: 5))
-            item("45° 회전").tap()
-            sleep(1)
-            shoot("e4 turned \(step)")
-        }
         app.buttons["도형"].firstMatch.tap()
         place(CGPoint(x: 700, y: 120)).tap()
         sleep(1)

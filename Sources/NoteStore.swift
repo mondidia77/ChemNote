@@ -49,6 +49,12 @@ struct Structure: Codable, Equatable {
         return new
     }
 
+    /// The direction of the first bond, to make it level again while turning.
+    var slant: CGFloat {
+        guard let bond = bonds.first else { return 0 }
+        return atan2(atoms[bond.to].y - atoms[bond.from].y, atoms[bond.to].x - atoms[bond.from].x)
+    }
+
     enum Side { case left, right, above, below }
 
     /// Where the hydrogens of an atom are written: where no bond is, such as in HO–.
