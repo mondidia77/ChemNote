@@ -180,7 +180,7 @@ struct StructureView: View {
         let structure: Structure
         let rings: [[Int]]
 
-        init(_ structure: Structure) {
+        @MainActor init(_ structure: Structure) {
             self.structure = structure
             rings = Chemistry.rings(of: structure)
         }
