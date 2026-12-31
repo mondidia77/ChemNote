@@ -25,7 +25,7 @@ enum Chemistry {
 
     /// Nil when nothing would be left.
     static func change(_ structure: Structure, _ name: String, _ index: Int, _ value: Any = 0) -> Structure? {
-        call("change", [structure.molfile, name, index, value])
+        call("change", [structure.molfile, name, index, value, structure.bonds.map(\.side)])
     }
 
     /// The atoms of every ring, in their order around it.
@@ -311,6 +311,13 @@ struct StructureView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// A double bond between two rings.
+    private var hasSharedBond: Bool {
+        structure.bonds.contains { bond in
+            bond.order == 2 && rings.filter { $0.contains(bond.from) && $0.contains(bond.to) }.count > 1
+        }
+    }
+
     private var hint: String {
         switch tool {
         case .erase: return "지울 원자나 선을 터치하거나, 여러 개를 한 번에 문질러 지우세요."
@@ -321,6 +328,7 @@ struct StructureView: View {
         }
         return (isNew ? "필기와 같은지 비교하세요. " : "")
             + "원자나 고리 안의 숫자를 터치하면 바꿀 수 있고, 선을 터치하면 단일·이중·삼중으로 바뀝니다. "
+            + (hasSharedBond ? "두 고리 사이의 이중결합은 터치하면 안쪽 선이 다른 고리로 옮겨집니다. " : "")
             + (way == .touch ? "원자에서 끌면 새로 붙습니다."
                 : "원자에서 선을 그으면 새로 붙고, 원자 위에 N이나 OH처럼 쓰면 바뀝니다. 지그재그로 덧칠하면 지워집니다.")
     }

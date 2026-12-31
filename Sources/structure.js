@@ -2,10 +2,38 @@
 
 const hasTooManyBonds = (m, atom) => m.getOccupiedValence(atom) > m.getMaxValence(atom);
 
+/** The rings of a bond with the side they are on, seen from its first atom: 1 or -1. The largest ring is the first one. */
+function ringSides(m, bond) {
+  const [a, b] = [m.getBondAtom(0, bond), m.getBondAtom(1, bond)];
+  const [x, y] = [m.getAtomX(a), m.getAtomY(a)], [u, v] = [m.getAtomX(b) - x, m.getAtomY(b) - y];
+  return ringAtoms(m).filter((_, r) => m.getRingSet().isBondMember(r, bond)).map(ring => {
+    const middle = get => ring.reduce((sum, atom) => sum + get(atom), 0) / ring.length;
+    return { ring: ring.sort((a, b) => a - b), side: Math.sign(u * (middle(i => m.getAtomY(i)) - y) - v * (middle(i => m.getAtomX(i)) - x)) };
+    // The library changes the order of the rings when a bond changes.
+  }).sort((a, b) => b.ring.length - a.ring.length || a.ring[0] - b.ring[0] || a.ring.join().localeCompare(b.ring.join()));
+}
+
+/** Between two rings the second line can be in either. It is on side 1, so the order of the atoms tells in which. */
+const isShared = sides => [1, -1].every(side => sides.some(other => other.side === side));
+
+function flip(m, bond) {
+  const [a, b] = [m.getBondAtom(0, bond), m.getBondAtom(1, bond)];
+  m.setBondAtom(0, bond, b);
+  m.setBondAtom(1, bond, a);
+}
+
+/** Puts the second lines between two rings into the first ring, for a molecule that was just read. */
+function describeNew(m) {
+  for (let i = 0; i < m.getAllBonds(); i++) {
+    const sides = ringSides(m, i);
+    if (m.getBondOrder(i) === 2 && isShared(sides) && sides[0].side < 0) flip(m, i);
+  }
+  return describe(m);
+}
+
 function describe(m) {
   m.ensureHelperArrays(Molecule.cHelperRings);
   if (!m.getAllAtoms()) return null;
-  const rings = m.getRingSet();
   // Drawings are measured in bonds.
   const unit = m.getAllBonds() ? m.getAverageBondLength() : 1;
   const atoms = [];
@@ -21,15 +49,8 @@ function describe(m) {
   const bonds = [];
   for (let i = 0; i < m.getAllBonds(); i++) {
     const from = m.getBondAtom(0, i), to = m.getBondAtom(1, i), type = m.getBondType(i);
-    const a = atoms[from], b = atoms[to];
-    let side = 0;
-    for (let r = 0; r < rings.getSize() && !side; r++) {
-      if (!rings.isBondMember(r, i)) continue;
-      const ring = rings.getRingAtoms(r).map(atom => atoms[atom]);
-      const x = ring.reduce((sum, atom) => sum + atom.x, 0) / ring.length;
-      const y = ring.reduce((sum, atom) => sum + atom.y, 0) / ring.length;
-      side = Math.sign((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x));
-    }
+    const sides = ringSides(m, i);
+    const side = isShared(sides) ? 1 : sides.find(({ side }) => side)?.side ?? 0;
     const wedge = type === Molecule.cBondTypeUp ? 1 : type === Molecule.cBondTypeDown ? -1 : 0;
     bonds.push({ from, to, order: m.getBondOrder(i), side, wedge });
   }
@@ -39,7 +60,7 @@ function describe(m) {
 function readSmiles(smiles) {
   // A placeholder such as R would silently become carbon.
   if (smiles.includes('*')) return null;
-  return describe(Molecule.fromSmiles(smiles));
+  return describeNew(Molecule.fromSmiles(smiles));
 }
 
 /** Turns a clean drawing the way the atoms were before. Atoms without an old place, at the end, are ignored. */
@@ -87,9 +108,16 @@ function turnLike(m, places) {
 function redraw(m, count) {
   const places = [];
   for (let i = 0; i < count; i++) places.push({ x: m.getAtomX(i), y: m.getAtomY(i) });
+  const shared = [];
+  for (let i = 0; i < m.getAllBonds(); i++) {
+    const sides = ringSides(m, i);
+    if (m.getBondOrder(i) === 2 && isShared(sides)) shared.push([i, sides.find(({ side }) => side > 0).ring.join()]);
+  }
   m.ensureHelperArrays(Molecule.cHelperParities);
   m.inventCoordinates();
   turnLike(m, places);
+  // The second lines stay in their rings.
+  for (const [bond, ring] of shared) if (ringSides(m, bond).some(other => other.side < 0 && other.ring.join() === ring)) flip(m, bond);
 }
 
 /** Atoms and bonds as they were seen in the handwriting. */
@@ -113,7 +141,7 @@ function readDrawing(json) {
   m.ensureHelperArrays(Molecule.cHelperRings);
   // Something was misread. As it was drawn, the mistake is easier to find.
   if (!atoms.some((_, atom) => hasTooManyBonds(m, atom))) redraw(m, atoms.length);
-  return describe(m);
+  return describeNew(m);
 }
 
 const bondTypes = [Molecule.cBondTypeSingle, Molecule.cBondTypeDouble, Molecule.cBondTypeTriple];
@@ -228,7 +256,14 @@ const changes = {
     else changes.nextOrder(m, bond);
   },
   removeAtom: (m, atom) => m.deleteAtom(atom),
-  nextOrder: (m, bond) => m.setBondType(bond, bondTypes[m.getBondOrder(bond) % 3]),
+  /** Between two rings: single, double in the first ring, double in the other one. */
+  nextOrder: (m, bond) => {
+    const order = m.getBondOrder(bond), sides = ringSides(m, bond);
+    if (!isShared(sides)) return void m.setBondType(bond, bondTypes[order % 3]);
+    const isFirst = sides[0].side > 0;
+    if (order === 2 ? isFirst : !isFirst) flip(m, bond);
+    if (order !== 2 || !isFirst) m.setBondType(bond, bondTypes[order === 1 ? 1 : 0]);
+  },
   removeBond: (m, bond) => m.deleteBond(bond),
   /** All at once. From the last one, because those after it move up. */
   erase: (m, _, { atoms, bonds }) => {
@@ -248,7 +283,9 @@ const changes = {
   ring: resizeRing,
 };
 
-function change(molfile, name, index, value) {
+/** `sides` are those of the bonds, as described before. Older notes have some that the molfile does not tell. */
+function change(molfile, name, index, value, sides = []) {
   const m = Molecule.fromMolfile(molfile);
+  sides.forEach((side, bond) => { if (side < 0 && m.getBondOrder(bond) === 2 && isShared(ringSides(m, bond))) flip(m, bond); });
   return changes[name](m, index, value) === false ? null : describe(m);
 }

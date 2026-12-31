@@ -152,6 +152,28 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(amine([(0.87, -0.5), (-0.87, -0.5), (0, 1)]).hydrogenSide(of: 0), .above)
         XCTAssertEqual(amine([(0.87, 0.5), (-0.87, 0.5)]).points(fontSize: 10)[0].y, 18, accuracy: 0.01)
 
+        // The double bond that both rings of caffeine share: its second line goes to the other ring, stays there, then it is single.
+        let caffeine = try XCTUnwrap(Chemistry.read("CN1C(=O)N(C)C2=C(C1=O)N(C)C=N2"))
+        let rings = Chemistry.rings(of: caffeine)
+        let shared = try XCTUnwrap(caffeine.bonds.firstIndex { bond in rings.allSatisfy { $0.contains(bond.from) && $0.contains(bond.to) } })
+        func ringWithLine(_ structure: Structure) -> Int? {
+            let bond = structure.bonds[shared], (a, b) = (structure.atoms[bond.from], structure.atoms[bond.to])
+            return Chemistry.rings(of: structure).first { ring in
+                let x = ring.reduce(0) { $0 + structure.atoms[$1].x } / CGFloat(ring.count) - a.x
+                let y = ring.reduce(0) { $0 + structure.atoms[$1].y } / CGFloat(ring.count) - a.y
+                return ((b.x - a.x) * y - (b.y - a.y) * x) * bond.side > 0
+            }?.count
+        }
+        let other = try XCTUnwrap(Chemistry.change(caffeine, "nextOrder", shared))
+        XCTAssertEqual(other.bonds[shared].order, 2)
+        XCTAssertEqual(other.smiles, caffeine.smiles)
+        XCTAssertEqual(try XCTUnwrap(ringWithLine(caffeine)) + (try XCTUnwrap(ringWithLine(other))), 11)
+        for name in ["turn", "clean", "charge"] {
+            XCTAssertEqual(try ringWithLine(XCTUnwrap(Chemistry.change(other, name, 0, 1))), ringWithLine(other), name)
+            XCTAssertEqual(try ringWithLine(XCTUnwrap(Chemistry.change(caffeine, name, 0, 1))), ringWithLine(caffeine), name)
+        }
+        XCTAssertEqual(Chemistry.change(other, "nextOrder", shared)?.bonds[shared].order, 1)
+
         // Cyclopentane becomes cyclohexane. Groups and other rings stay, and what they need cannot be taken away.
         for (smiles, ring, size, result) in [
             ("C1CCCC1", 0, 6, "C1CCCCC1"), ("CC1CCCCC1", 0, 5, "CC1CCCC1"), ("c1ccccc1", 0, 5, "C1C=CC=C1"),
