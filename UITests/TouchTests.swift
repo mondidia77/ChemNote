@@ -733,10 +733,13 @@ final class TouchTests: XCTestCase {
             if !app.buttons[tool].firstMatch.isSelected { app.buttons[tool].firstMatch.tap() }
             UIPasteboard.general.string = "from another app"
             place(CGPoint(x: 150, y: 250 + 200 * CGFloat(index))).press(forDuration: 1)
-            XCTAssertTrue(item("붙여넣기").waitForExistence(timeout: 5), tool)
-            item("붙여넣기").tap()
+            let either = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Paste", "붙여넣기"])).firstMatch
+            XCTAssertTrue(either.waitForExistence(timeout: 5), tool)
+            print("PROBE label", tool, either.label)
+            whole("d\(index) menu")
+            either.tap()
             for second in 0..<3 { whole("d\(index) \(second)"); sleep(1) }
-            for name in ["com.apple.springboard", "com.apple.PasteboardUI"] {
+            for name in ["com.apple.springboard"] {
                 let other = XCUIApplication(bundleIdentifier: name)
                 print("PROBE", tool, name, other.buttons.allElementsBoundByIndex.map(\.label), other.alerts.count)
             }
