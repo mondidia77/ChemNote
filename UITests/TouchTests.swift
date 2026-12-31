@@ -742,6 +742,69 @@ final class TouchTests: XCTestCase {
             """)
     }
 
+    func testProbeEdit() throws { try probe("edit") }
+    func testProbeTool() throws { try probe("tool") }
+    func testProbeInkFirst() throws { try probe("inkfirst") }
+    func testProbeDraw() throws { try probe("draw") }
+    func testProbeEditFixed() throws { try probe("edit", fixed: true) }
+    func testProbeDrawFixed() throws { try probe("draw", fixed: true) }
+
+    private func probe(_ kind: String, fixed: Bool = false) throws {
+        continueAfterFailure = false
+        let formula = Formula(text: "CCO", ink: PKDrawing(), origin: CGPoint(x: 300, y: 100), fontSize: 24, structure: ethanol)
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note(title: "Draws", formulas: [formula])), as: UTF8.self)
+        if fixed { app.launchEnvironment["FIX"] = "1" }
+        app.launchArguments = ["-fingerDraws", "<true/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["note"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func place(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "\(kind)\(fixed ? " fixed" : "") \(name)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        app.buttons["펜"].firstMatch.tap()
+        let frame = try XCTUnwrap(formula.layout?.frame)
+        if kind == "inkfirst" { place(100, 250).press(forDuration: 0.05, thenDragTo: place(300, 300)) }
+        if kind == "edit" || kind == "inkfirst" {
+            place(frame.midX, frame.midY).tap()
+            let edit = app.descendants(matching: .any)["편집"].firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 5))
+            edit.tap()
+            XCTAssertTrue(app.navigationBars["구조식 편집"].waitForExistence(timeout: 5))
+            sleep(1)
+            app.buttons["취소"].firstMatch.tap()
+            XCTAssertTrue(app.navigationBars["구조식 편집"].waitForNonExistence(timeout: 5))
+        } else {
+            app.buttons["구조식 그리기"].firstMatch.tap()
+            if kind == "draw" {
+                place(600, 200).tap()
+                XCTAssertTrue(app.buttons["벤젠"].firstMatch.waitForExistence(timeout: 5))
+                app.buttons["벤젠"].firstMatch.tap()
+                app.buttons["완료"].firstMatch.tap()
+                XCTAssertTrue(app.navigationBars["구조식 그리기"].waitForNonExistence(timeout: 5))
+            }
+            app.buttons["펜"].firstMatch.tap()
+        }
+        sleep(1)
+        place(100, 400).press(forDuration: 0.05, thenDragTo: place(400, 400))
+        shoot("1 level")
+        place(100, 450).press(forDuration: 0.05, thenDragTo: place(400, 500))
+        shoot("2 slanted")
+        sleep(4)
+        shoot("3 later")
+        page.pinch(withScale: 1.5, velocity: 2)
+        shoot("4 zoomed")
+    }
+
     func testDrawsStructuresAndErasesWide() throws {
         continueAfterFailure = false
         let formula = Formula(text: "CCO", ink: PKDrawing(), origin: CGPoint(x: 300, y: 100), fontSize: 24, structure: ethanol)

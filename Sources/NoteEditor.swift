@@ -162,7 +162,11 @@ struct NoteEditor: View {
             }
         }
         .fullScreenCover(item: $draft) { draft in
-            StructureView(draft: draft) { finish(draft, with: $0) }
+            if ProcessInfo.processInfo.environment["FIX"] != nil {
+                StructureView(draft: draft) { finish(draft, with: $0) }.presentationBackground(.white)
+            } else {
+                StructureView(draft: draft) { finish(draft, with: $0) }
+            }
         }
         .onChange(of: tools) { old, new in
             if new.kind == .read { selected = nil }
