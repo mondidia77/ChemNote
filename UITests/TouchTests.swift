@@ -677,12 +677,23 @@ final class TouchTests: XCTestCase {
         continueAfterFailure = false
         let structure = Structure(
             atoms: [
-                .init(x: 0, y: 0, label: "HO", charge: 0, hydrogens: 1, bonds: 1, hasTooManyBonds: false),
-                .init(x: 1, y: 0.5, label: "", charge: 0, hydrogens: 2, bonds: 2, hasTooManyBonds: false),
-                .init(x: 2, y: 0, label: "", charge: 0, hydrogens: 3, bonds: 1, hasTooManyBonds: false)
+                .init(x: 0, y: 0, label: "O", charge: 0, hydrogens: 1, bonds: 1, hasTooManyBonds: false),
+                .init(x: 1, y: 0.5, label: "C", charge: 0, hydrogens: 2, bonds: 2, hasTooManyBonds: false),
+                .init(x: 2, y: 0, label: "C", charge: 0, hydrogens: 3, bonds: 1, hasTooManyBonds: false)
             ],
             bonds: [.init(from: 0, to: 1, order: 1, side: 0, wedge: 0), .init(from: 1, to: 2, order: 1, side: 0, wedge: 0)],
-            smiles: "CCO", molfile: "")
+            smiles: "CCO", molfile: """
+
+
+
+              3  2  0  0  0  0  0  0  0  0999 V2000
+                0.0000    0.0000    0.0000 O   0  0
+                1.0000   -0.5000    0.0000 C   0  0
+                2.0000    0.0000    0.0000 C   0  0
+              1  2  1  0
+              2  3  1  0
+            M  END
+            """)
         let note = Note(title: "Copies", formulas: [
             Formula(text: "H₂O", ink: PKDrawing(), origin: CGPoint(x: 100, y: 80), fontSize: 30),
             Formula(text: "CCO", ink: PKDrawing(), origin: CGPoint(x: 300, y: 80), fontSize: 20, structure: structure)
@@ -730,6 +741,27 @@ final class TouchTests: XCTestCase {
         paste(CGPoint(x: 150, y: 300), "c1 text")
         copy(CGPoint(x: frames[1].midX, y: frames[1].midY), "c2 structure")
         paste(CGPoint(x: 400, y: 300), "c2 structure")
+        // Changed where it is on the page, and still changed when it is opened again.
+        let structurePlace = CGPoint(x: frames[1].midX, y: frames[1].midY)
+        func openStructure() {
+            place(structurePlace).tap()
+            XCTAssertTrue(item("편집").waitForExistence(timeout: 5))
+            shoot("e1 menu")
+            item("편집").tap()
+            XCTAssertTrue(app.staticTexts["구조식 편집"].waitForExistence(timeout: 5))
+        }
+        openStructure()
+        app.buttons["NH₂"].firstMatch.tap()
+        app.buttons["원자 3, C"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["원자 3, N"].firstMatch.waitForExistence(timeout: 5))
+        shoot("e2 changed")
+        app.buttons["완료"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["구조식 편집"].waitForNonExistence(timeout: 5))
+        shoot("e3 on the page")
+        openStructure()
+        XCTAssertTrue(app.buttons["원자 3, N"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["취소"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["구조식 편집"].waitForNonExistence(timeout: 5))
         app.buttons["도형"].firstMatch.tap()
         place(CGPoint(x: 700, y: 120)).tap()
         sleep(1)

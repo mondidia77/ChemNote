@@ -128,14 +128,15 @@ extension Structure {
     }
 }
 
-/// A structure that was read from handwriting but is not on the page yet.
+/// A structure that was read from handwriting but is not on the page yet, or one from the page, which has its id.
 struct StructureDraft: Identifiable {
-    let id = UUID()
-    let handwriting: Data
-    let area: CGRect
+    var id = UUID()
+    /// Only of what was just read, like `area`.
+    var handwriting: Data?
+    var area: CGRect?
     let structure: Structure
     /// What the AI was not sure about.
-    let uncertain: [String]
+    var uncertain: [String] = []
 }
 
 /// What touching the structure does.
@@ -147,7 +148,7 @@ private enum Brush: Hashable {
     case group(String)
 }
 
-/// Shows the handwriting beside what was read, which is corrected by drawing on it.
+/// Shows the handwriting, if there is any, beside the structure, which is corrected by drawing on it.
 struct StructureView: View {
     let draft: StructureDraft
     let onInsert: (Structure) -> Void
@@ -162,6 +163,7 @@ struct StructureView: View {
         ("CHO", "C=O"), ("COOH", "C(=O)O"), ("CF₃", "C(F)(F)F"), ("C₆H₅", "c1ccccc1")
     ]
     private var structure: Structure { steps[steps.count - 1] }
+    private var isNew: Bool { draft.handwriting != nil }
 
     init(draft: StructureDraft, onInsert: @escaping (Structure) -> Void) {
         self.draft = draft
@@ -173,9 +175,11 @@ struct StructureView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    column("내 필기") { handwriting }
-                    Divider()
-                    column("읽은 구조") {
+                    if let handwriting = draft.handwriting {
+                        column("내 필기") { picture(of: handwriting) }
+                        Divider()
+                    }
+                    column(isNew ? "읽은 구조" : "구조식") {
                         VStack(spacing: 0) {
                             GeometryReader { editor(in: $0.size) }
                             Divider()
@@ -186,14 +190,14 @@ struct StructureView: View {
                 Divider()
                 notes.padding()
             }
-            .navigationTitle("구조식 확인")
+            .navigationTitle(isNew ? "구조식 확인" : "구조식 편집")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("되돌리기", systemImage: "arrow.uturn.backward") { steps.removeLast() }
                         .disabled(steps.count == 1)
-                    Button("노트에 넣기") {
+                    Button(isNew ? "노트에 넣기" : "완료") {
                         onInsert(structure)
                         dismiss()
                     }
@@ -212,8 +216,8 @@ struct StructureView: View {
         .environment(\.colorScheme, .light)
     }
 
-    @ViewBuilder private var handwriting: some View {
-        if let image = UIImage(data: draft.handwriting) {
+    @ViewBuilder private func picture(of handwriting: Data) -> some View {
+        if let image = UIImage(data: handwriting) {
             Image(uiImage: image).resizable().scaledToFit().padding(24).accessibilityLabel("내 필기")
         }
     }
@@ -234,7 +238,7 @@ struct StructureView: View {
 
     private var hint: String {
         switch brush {
-        case .line: "필기와 같은지 비교하세요. 원자에서 끌면 선이 그려지고, 선을 터치하면 단일·이중·삼중으로 바뀝니다."
+        case .line: (isNew ? "필기와 같은지 비교하세요. " : "") + "원자에서 끌면 선이 그려지고, 선을 터치하면 단일·이중·삼중으로 바뀝니다."
         case .erase: "지울 원자나 선을 터치하세요."
         case .charge: "전하를 바꿀 원자를 터치하세요."
         case .element: "원자를 터치하면 이 원소로 바뀌고, 원자에서 끌면 새로 붙습니다."

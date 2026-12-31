@@ -80,7 +80,7 @@ enum Conversion {
 
 /// What the menu of a tapped text can ask the editor to do.
 enum TextAction {
-    case restoreInk, pickFont, copy, delete
+    case restoreInk, pickFont, editStructure, copy, delete
 }
 
 struct NoteCanvas: UIViewRepresentable {
@@ -513,7 +513,9 @@ struct NoteCanvas: UIViewRepresentable {
             }
             let copyItem = UIAction(title: "복사") { [weak self] _ in self?.copy(PKDrawing(), [formula]) }
             if formula.structure != nil {
-                return UIMenu(children: [copyItem, item("SMILES 복사", .copy), item("삭제", .delete, .destructive)])
+                return UIMenu(children: [
+                    item("편집", .editStructure), copyItem, item("SMILES 복사", .copy), item("삭제", .delete, .destructive)
+                ])
             }
             let isTyped = formula.area == nil
             return UIMenu(children: [UIAction(title: "수정") { [weak self] _ in self?.edit(formula.id) }]
@@ -1437,7 +1439,10 @@ final class TapeView: UIView {
 
 /// A text on the page, or the structure that is drawn in its place.
 final class TextLabel: UILabel {
-    var structure: Structure?
+    var structure: Structure? {
+        // Another arrangement of the same molecule has the same text.
+        didSet { if structure != oldValue { setNeedsDisplay() } }
+    }
 
     override func drawText(in rect: CGRect) {
         guard let structure else { return super.drawText(in: rect) }

@@ -161,7 +161,7 @@ struct NoteEditor: View {
             }
         }
         .fullScreenCover(item: $draft) { draft in
-            StructureView(draft: draft) { insert($0, below: draft.area) }
+            StructureView(draft: draft) { finish(draft, with: $0) }
         }
         .onChange(of: tools) { old, new in
             if new.kind == .read { selected = nil }
@@ -244,6 +244,9 @@ struct NoteEditor: View {
         switch action {
         case .restoreInk: updatePage { $0.restoreInk(formula.id) }
         case .pickFont: pickingFont = formula
+        case .editStructure:
+            guard let structure = formula.structure else { return }
+            draft = StructureDraft(id: formula.id, structure: structure)
         case .copy: UIPasteboard.general.string = formula.text
         case .delete:
             updatePage {
@@ -369,7 +372,14 @@ struct NoteEditor: View {
         draft = StructureDraft(handwriting: png, area: area, structure: structure, uncertain: uncertain)
     }
 
-    private func insert(_ structure: Structure, below area: CGRect) {
+    private func finish(_ draft: StructureDraft, with structure: Structure) {
+        guard let area = draft.area else {
+            // Already on the page, where it keeps its corner and the size of its letters.
+            guard let index = note.formulas.firstIndex(where: { $0.id == draft.id }) else { return }
+            note.formulas[index].text = structure.smiles
+            note.formulas[index].structure = structure
+            return
+        }
         // As wide as the handwriting.
         let fontSize = min(max(area.width / structure.size(fontSize: 1).width, 12), 36)
         let size = structure.size(fontSize: fontSize)
