@@ -500,7 +500,8 @@ struct NoteCanvas: UIViewRepresentable {
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
             if configuration.identifier as? String == "paste" {
-                return UIMenu(children: [UIAction(title: "붙여넣기") { [weak self] _ in self?.paste() }])
+                // With any other identifier, what another app copied reads as nothing.
+                return UIMenu(children: [UIAction(title: "붙여넣기", identifier: .paste) { [weak self] _ in self?.paste() }])
             }
             if picked != nil { return pickedMenu }
             if let quote {

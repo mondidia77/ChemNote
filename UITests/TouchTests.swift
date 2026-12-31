@@ -741,8 +741,6 @@ final class TouchTests: XCTestCase {
         app.buttons["텍스트"].firstMatch.tap()
         UIPasteboard.general.string = "from another app"
         paste(CGPoint(x: 150, y: 500), "c4 string")
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
-        if allow.waitForExistence(timeout: 3) { allow.tap() }
         XCTAssertTrue(app.buttons["글꼴과 크기"].waitForExistence(timeout: 5))
         shoot("c5 all")
     }

@@ -1,6 +1,8 @@
 # XcodeGen turns this into ChemNote.xcodeproj during the build.
 name: ChemNote
 options:
+  # The system's own words, such as "Paste", are then Korean too.
+  developmentLanguage: ko
   deploymentTarget:
     iOS: "26.0"
 settings:
