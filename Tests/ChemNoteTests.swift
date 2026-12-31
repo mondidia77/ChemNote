@@ -149,6 +149,7 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(amine([(-0.87, 0.5)]).hydrogenSide(of: 0), .right)
         XCTAssertEqual(amine([(0.87, 0.5)]).hydrogenSide(of: 0), .left)
         XCTAssertEqual(amine([(0.87, 0.5), (-0.87, 0.5)]).hydrogenSide(of: 0), .above)
+        XCTAssertEqual(amine([(0.87, -0.5), (-0.87, -0.5)]).hydrogenSide(of: 0), .below)
         XCTAssertEqual(amine([(0.87, -0.5), (-0.87, -0.5), (0, 1)]).hydrogenSide(of: 0), .above)
         XCTAssertEqual(amine([(0.87, 0.5), (-0.87, 0.5)]).points(fontSize: 10)[0].y, 18, accuracy: 0.01)
 

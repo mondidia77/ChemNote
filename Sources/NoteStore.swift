@@ -47,7 +47,8 @@ struct Structure: Codable, Equatable {
             return abs(x) > abs(y) ? (x > 0 ? .right : .left) : (y > 0 ? .below : .above)
         }
         let isFlipped = others.reduce(0) { $0 + $1.x - atom.x } > 0.1
-        let sides: [Side] = isFlipped ? [.left, .right, .above, .below] : [.right, .left, .above, .below]
+        let isBelow = others.reduce(0) { $0 + $1.y - atom.y } < -0.1
+        let sides: [Side] = (isFlipped ? [.left, .right] : [.right, .left]) + (isBelow ? [.below, .above] : [.above, .below])
         return sides.first { !taken.contains($0) } ?? sides[0]
     }
 
