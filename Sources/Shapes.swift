@@ -428,7 +428,7 @@ extension PKStroke {
 
     /// Lines of a shape stay as thin as they were, and handwriting is enlarged as a whole.
     func resized(by change: CGAffineTransform) -> PKStroke {
-        guard isShape, mask == nil else { return PKDrawing(strokes: [self]).transformed(using: change).strokes.first ?? self }
+        guard isShape, mask == nil else { return PKDrawing(strokes: [self]).moved(by: change).strokes.first ?? self }
         let zoom = hypot(transform.a, transform.b)
         let points = zip(path, places).map { point, place in
             PKStrokePoint(
@@ -455,6 +455,15 @@ extension PKDrawing {
             // Corners are there more than once.
             return zip(places, places.dropFirst()).filter { distance($0, $1) < 0.1 }.map { $0.0 }
         }
+    }
+
+    /// Like `transformed(using:)`, but with new paths: the canvas keeps showing a stroke in its old place when only its transform changed.
+    func moved(by change: CGAffineTransform) -> PKDrawing {
+        PKDrawing(strokes: transformed(using: change).strokes.map { stroke in
+            PKStroke(
+                ink: stroke.ink, path: PKStrokePath(controlPoints: Array(stroke.path), creationDate: stroke.path.creationDate),
+                transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed)
+        })
     }
 
     /// The direction of the longest straight line of the shapes, 0 for handwriting.

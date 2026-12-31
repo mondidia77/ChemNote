@@ -6,6 +6,40 @@ import XCTest
 
 @MainActor
 final class ChemNoteTests: XCTestCase {
+    /// The canvas does not draw strokes again that only got another transform.
+    func testShowsMovedInkInItsNewPlace() throws {
+        let scene = try XCTUnwrap(waitFor { UIApplication.shared.connectedScenes.first as? UIWindowScene })
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        window.rootViewController = UIViewController()
+        let canvas = PKCanvasView(frame: CGRect(x: 0, y: 0, width: 600, height: 600))
+        canvas.overrideUserInterfaceStyle = .light
+        canvas.backgroundColor = .white
+        window.rootViewController?.view.addSubview(canvas)
+        window.makeKeyAndVisible()
+        func dark(_ y: CGFloat) -> Int {
+            let area = CGRect(x: 150, y: y - 20, width: 100, height: 40)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
+                context.cgContext.translateBy(x: -area.minX, y: -area.minY)
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+            }
+            var bytes = [UInt8](repeating: 0, count: 100 * 40 * 4)
+            CGContext(data: &bytes, width: 100, height: 40, bitsPerComponent: 8, bytesPerRow: 400, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: 100, height: 40))
+            return stride(from: 0, to: bytes.count, by: 4).filter { bytes[$0 + 3] > 200 && bytes[$0] < 100 }.count
+        }
+        let line = CleanShape(points: [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100)])
+        canvas.drawing = PKDrawing(strokes: [line.stroke(with: PKInkingTool(.monoline, color: .black, width: 6))])
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertGreaterThan(dark(100), 500)
+        canvas.drawing = canvas.drawing.moved(by: CGAffineTransform(translationX: 0, y: 200))
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertEqual(dark(100), 0)
+        XCTAssertGreaterThan(dark(300), 500)
+    }
+
     func testReadsTheAnswerOfEveryProvider() throws {
         let claude = #"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}"#
         let gemini = #"{"status":"completed","steps":[{"type":"thought","signature":"x"},{"type":"model_output","content":[{"type":"text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}]}"#

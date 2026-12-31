@@ -189,7 +189,7 @@ struct Note: Codable, Equatable, Identifiable {
         let strokes = Dictionary(grouping: drawing.strokes) { page(at: $0.renderBounds.midY) }
         drawing = PKDrawing()
         for (page, strokes) in strokes.sorted(by: { $0.key < $1.key }) {
-            drawing.append(PKDrawing(strokes: strokes).transformed(using: down(shifts[page])))
+            drawing.append(PKDrawing(strokes: strokes).moved(by: down(shifts[page])))
         }
         for index in formulas.indices {
             // A text can be on another page than the handwriting it came from.

@@ -1071,7 +1071,7 @@ struct NoteCanvas: UIViewRepresentable {
                 var texts = pickedTexts
                 for index in texts.indices { texts[index].transformText(by: transform, scale: scale) }
                 let moved = grabbedHandle != nil
-                    ? PKDrawing(strokes: ink.strokes.map { $0.resized(by: transform) }) : ink.transformed(using: transform)
+                    ? PKDrawing(strokes: ink.strokes.map { $0.resized(by: transform) }) : ink.moved(by: transform)
                 add(moved, texts, to: rest)
             } else if isShaping {
                 pick([])
@@ -1164,7 +1164,7 @@ struct NoteCanvas: UIViewRepresentable {
             let transform = CGAffineTransform(translationX: distance.x, y: distance.y)
             var texts = texts
             for index in texts.indices { texts[index].transformText(by: transform, scale: 1) }
-            add(ink.transformed(using: transform), texts, to: drawing)
+            add(ink.moved(by: transform), texts, to: drawing)
         }
 
         /// Puts the ink on top of the drawing, adds or replaces the texts, and picks both.
