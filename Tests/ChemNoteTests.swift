@@ -113,6 +113,45 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(Chemistry.change(phenol, "clean", 0)?.atoms.count, 7)
         XCTAssertNil(Chemistry.change(try XCTUnwrap(Chemistry.read("O")), "removeAtom", 0))
 
+        // Erased together, also with the bonds of what is gone.
+        let erased = try XCTUnwrap(Chemistry.change(phenol, "erase", 0, ["atoms": [0, 3], "bonds": [5]]))
+        XCTAssertEqual(erased.atoms.count, 5)
+        XCTAssertNil(Chemistry.change(phenol, "erase", 0, ["atoms": Array(0..<7), "bonds": []]))
+
+        // Turned to the right. The letters stay upright, and hydrogens go where no bond is.
+        for smiles in ["Oc1ccccc1", "CNC", "C[C@H](O)CC", "NC(=O)c1ccc[nH]1"] {
+            var turned = try XCTUnwrap(Chemistry.read(smiles))
+            for quarter in 0..<4 {
+                let before = turned
+                turned = try XCTUnwrap(Chemistry.change(before, "turn", 0))
+                XCTAssertEqual(turned.smiles, before.smiles)
+                XCTAssertEqual(turned.atoms[1].x - turned.atoms[0].x, before.atoms[0].y - before.atoms[1].y, accuracy: 0.01)
+                XCTAssertEqual(turned.atoms[1].y - turned.atoms[0].y, before.atoms[1].x - before.atoms[0].x, accuracy: 0.01)
+                let size = turned.size(fontSize: 32)
+                let shot = XCTAttachment(image: UIGraphicsImageRenderer(size: size).image { context in
+                    UIColor.white.setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                    turned.draw(in: CGRect(origin: .zero, size: size), fontSize: 32)
+                })
+                shot.name = "s5 turned \(smiles.filter(\.isLetter)) \(quarter + 1)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+        }
+        func amine(_ ends: [(CGFloat, CGFloat)]) -> Structure {
+            let places = [(CGFloat(0), CGFloat(0))] + ends
+            return Structure(
+                atoms: places.enumerated().map {
+                    .init(x: $1.0, y: $1.1, label: $0 == 0 ? "N" : "C", charge: 0, hydrogens: 1, bonds: 1, hasTooManyBonds: false)
+                },
+                bonds: ends.indices.map { .init(from: 0, to: $0 + 1, order: 1, side: 0, wedge: 0) }, smiles: "", molfile: "")
+        }
+        XCTAssertEqual(amine([(-0.87, 0.5)]).hydrogenSide(of: 0), .right)
+        XCTAssertEqual(amine([(0.87, 0.5)]).hydrogenSide(of: 0), .left)
+        XCTAssertEqual(amine([(0.87, 0.5), (-0.87, 0.5)]).hydrogenSide(of: 0), .above)
+        XCTAssertEqual(amine([(0.87, -0.5), (-0.87, -0.5), (0, 1)]).hydrogenSide(of: 0), .above)
+        XCTAssertEqual(amine([(0.87, 0.5), (-0.87, 0.5)]).points(fontSize: 10)[0].y, 18, accuracy: 0.01)
+
         // Cyclopentane becomes cyclohexane. Groups and other rings stay, and what they need cannot be taken away.
         for (smiles, ring, size, result) in [
             ("C1CCCC1", 0, 6, "C1CCCCC1"), ("CC1CCCCC1", 0, 5, "CC1CCCC1"), ("c1ccccc1", 0, 5, "C1C=CC=C1"),
@@ -160,6 +199,25 @@ final class ChemNoteTests: XCTestCase {
         ] {
             XCTAssertEqual(AtomLabel.change(for: strokes)?.value, value)
         }
+    }
+
+    func testTellsScribblesFromLetters() {
+        func line(_ corners: [(CGFloat, CGFloat)]) -> [CGPoint] {
+            zip(corners, corners.dropFirst()).flatMap { a, b in
+                (0..<10).map { step in
+                    let part = CGFloat(step) / 10
+                    return CGPoint(x: a.0 + part * (b.0 - a.0), y: a.1 + part * (b.1 - a.1) + (step % 2 == 0 ? 1 : 0))
+                }
+            }
+        }
+        XCTAssertTrue(isScribble(line([(0, 0), (40, 5), (0, 10), (40, 15), (0, 20), (40, 25)])))
+        XCTAssertTrue(isScribble(line([(0, 30), (8, 0), (16, 30), (24, 0), (32, 30), (40, 0)])))
+        let letters: [[(CGFloat, CGFloat)]] = [
+            [(0, 0), (0, 40)], [(0, 40), (0, 0), (25, 40), (25, 0)], [(0, 0), (10, 40), (20, 0), (30, 40), (40, 0)],
+            [(0, 0), (25, 8), (8, 20), (25, 32), (0, 40)], [(25, 0), (0, 10), (25, 30), (0, 40)],
+            [(0, 40), (0, 0), (25, 10), (0, 20), (25, 30), (0, 40)]
+        ]
+        for letter in letters { XCTAssertFalse(isScribble(line(letter))) }
     }
 
     func testReadsStructureAnswers() throws {

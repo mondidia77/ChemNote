@@ -230,6 +230,20 @@ const changes = {
   removeAtom: (m, atom) => m.deleteAtom(atom),
   nextOrder: (m, bond) => m.setBondType(bond, bondTypes[m.getBondOrder(bond) % 3]),
   removeBond: (m, bond) => m.deleteBond(bond),
+  /** All at once. From the last one, because those after it move up. */
+  erase: (m, _, { atoms, bonds }) => {
+    const last = (a, b) => b - a;
+    bonds.sort(last).forEach(bond => m.deleteBond(bond));
+    atoms.sort(last).forEach(atom => m.deleteAtom(atom));
+  },
+  /** A quarter to the right. */
+  turn: m => {
+    for (let i = 0; i < m.getAllAtoms(); i++) {
+      const [x, y] = [m.getAtomX(i), m.getAtomY(i)];
+      m.setAtomX(i, -y);
+      m.setAtomY(i, x);
+    }
+  },
   clean: m => redraw(m, m.getAllAtoms()),
   ring: resizeRing,
 };

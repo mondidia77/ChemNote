@@ -348,6 +348,7 @@ final class TouchTests: XCTestCase {
             app.buttons[choice].firstMatch.tap()
             XCTAssertTrue(app.buttons[choice].firstMatch.waitForNonExistence(timeout: 5), choice)
         }
+        app.buttons["그리기"].firstMatch.tap()
         choose("전하 +1", for: "원자 2, N")
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
         shoot("s2 charged")
@@ -375,6 +376,32 @@ final class TouchTests: XCTestCase {
         shoot("s3 smaller ring")
         app.buttons["되돌리기"].firstMatch.tap()
         XCTAssertTrue(app.buttons["고리 1, 6각형"].firstMatch.waitForExistence(timeout: 5))
+        // Wiped over with the eraser, all of it goes at once.
+        app.buttons["지우개"].firstMatch.tap()
+        let oxygen = atom("원자 14, O")
+        oxygen.withOffset(CGVector(dx: -30, dy: 0)).press(forDuration: 0.05, thenDragTo: oxygen.withOffset(CGVector(dx: 30, dy: 0)))
+        XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForNonExistence(timeout: 5))
+        shoot("s5 wiped")
+        app.buttons["되돌리기"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForExistence(timeout: 5))
+        // The other way: chosen below, then touched.
+        app.buttons["터치"].firstMatch.tap()
+        app.buttons["Br"].firstMatch.tap()
+        shoot("s6 tools")
+        atom("원자 9, C").tap()
+        XCTAssertTrue(app.buttons["원자 15, Br"].firstMatch.waitForExistence(timeout: 5))
+        shoot("s6 added")
+        app.buttons["되돌리기"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["그리기"].firstMatch.tap()
+        let bond = app.buttons["원자 2, N"].firstMatch, end = app.buttons["원자 1, C"].firstMatch
+        let before = CGVector(dx: end.frame.midX - bond.frame.midX, dy: end.frame.midY - bond.frame.midY)
+        app.buttons["90° 회전"].firstMatch.tap()
+        sleep(1)
+        shoot("s7 turned")
+        let after = CGVector(dx: end.frame.midX - bond.frame.midX, dy: end.frame.midY - bond.frame.midY)
+        // The size can change, the direction is a quarter further.
+        XCTAssertEqual(cos(atan2(after.dy, after.dx) - atan2(before.dx, -before.dy)), 1, accuracy: 0.01)
         app.buttons["모양 정리"].firstMatch.tap()
         shoot("s3 cleaned")
         app.buttons["노트에 넣기"].tap()
@@ -762,6 +789,7 @@ final class TouchTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["구조식 편집"].waitForExistence(timeout: 5))
         }
         openStructure()
+        app.buttons["그리기"].firstMatch.tap()
         func atom(_ name: String) -> XCUICoordinate {
             app.buttons[name].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         }
@@ -790,6 +818,14 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(app.buttons["원자 3, N"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["취소"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["구조식 편집"].waitForNonExistence(timeout: 5))
+        // Turned where it is, and then back to the size it had for what comes next.
+        for quarter in 1...2 {
+            place(structurePlace).tap()
+            XCTAssertTrue(item("90° 회전").waitForExistence(timeout: 5))
+            item("90° 회전").tap()
+            sleep(1)
+            shoot("e4 turned \(quarter)")
+        }
         app.buttons["도형"].firstMatch.tap()
         place(CGPoint(x: 700, y: 120)).tap()
         sleep(1)

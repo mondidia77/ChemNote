@@ -35,16 +35,43 @@ struct Structure: Codable, Equatable {
     /// Keeps everything that the chemistry library needs to change it.
     var molfile: String
 
+    enum Side { case left, right, above, below }
+
+    /// Where the hydrogens of an atom are written: where no bond is, such as in HO–.
+    func hydrogenSide(of index: Int) -> Side {
+        let atom = atoms[index]
+        let others = bonds.compactMap { $0.from == index ? atoms[$0.to] : $0.to == index ? atoms[$0.from] : nil }
+        let taken = others.map { other -> Side in
+            let (x, y) = (other.x - atom.x, other.y - atom.y)
+            // Bonds to the lower right also run through letters on the right.
+            return abs(x) > abs(y) ? (x > 0 ? .right : .left) : (y > 0 ? .below : .above)
+        }
+        let isFlipped = others.reduce(0) { $0 + $1.x - atom.x } > 0.1
+        let sides: [Side] = isFlipped ? [.left, .right, .above, .below] : [.right, .left, .above, .below]
+        return sides.first { !taken.contains($0) } ?? sides[0]
+    }
+
+    /// The first and last line of the drawing, in letters. Hydrogens above or below an atom need a line of their own.
+    private var lines: (top: CGFloat, bottom: CGFloat) {
+        let ends = atoms.indices.map { index -> (top: CGFloat, bottom: CGFloat) in
+            let atom = atoms[index], y = atom.y * 2
+            // Carbon with several bonds is only a corner.
+            let isWritten = atom.hydrogens > 0 && (atom.label != "C" || atom.charge != 0)
+            let side = isWritten ? hydrogenSide(of: index) : .right
+            return (y - (side == .above ? 1 : 0), y + (side == .below ? 1 : 0))
+        }
+        return (ends.map(\.top).min() ?? 0, ends.map(\.bottom).max() ?? 0)
+    }
+
     /// Where the atoms are in a drawing with letters of this size.
     func points(fontSize: CGFloat) -> [CGPoint] {
-        let (left, top) = (atoms.map(\.x).min() ?? 0, atoms.map(\.y).min() ?? 0)
-        return atoms.map { CGPoint(x: (($0.x - left) * 2 + 2) * fontSize, y: (($0.y - top) * 2 + 0.8) * fontSize) }
+        let (left, top) = (atoms.map(\.x).min() ?? 0, lines.top)
+        return atoms.map { CGPoint(x: (($0.x - left) * 2 + 2) * fontSize, y: ($0.y * 2 - top + 0.8) * fontSize) }
     }
 
     func size(fontSize: CGFloat) -> CGSize {
-        let points = self.points(fontSize: fontSize)
-        return CGSize(
-            width: (points.map(\.x).max() ?? 0) + 2 * fontSize, height: (points.map(\.y).max() ?? 0) + 0.8 * fontSize)
+        let (points, lines) = (self.points(fontSize: fontSize), self.lines)
+        return CGSize(width: (points.map(\.x).max() ?? 0) + 2 * fontSize, height: (lines.bottom - lines.top + 1.6) * fontSize)
     }
 }
 

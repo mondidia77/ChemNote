@@ -80,7 +80,7 @@ enum Conversion {
 
 /// What the menu of a tapped text can ask the editor to do.
 enum TextAction {
-    case restoreInk, pickFont, editStructure, copy, delete
+    case restoreInk, pickFont, editStructure, turnStructure, copy, delete
 }
 
 struct NoteCanvas: UIViewRepresentable {
@@ -514,7 +514,8 @@ struct NoteCanvas: UIViewRepresentable {
             let copyItem = UIAction(title: "복사") { [weak self] _ in self?.copy(PKDrawing(), [formula]) }
             if formula.structure != nil {
                 return UIMenu(children: [
-                    item("편집", .editStructure), copyItem, item("SMILES 복사", .copy), item("삭제", .delete, .destructive)
+                    item("편집", .editStructure), item("90° 회전", .turnStructure), copyItem, item("SMILES 복사", .copy),
+                    item("삭제", .delete, .destructive)
                 ])
             }
             let isTyped = formula.area == nil

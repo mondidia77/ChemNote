@@ -247,6 +247,16 @@ struct NoteEditor: View {
         case .editStructure:
             guard let structure = formula.structure else { return }
             draft = StructureDraft(id: formula.id, structure: structure)
+        case .turnStructure:
+            guard let index = note.formulas.firstIndex(where: { $0.id == formula.id }), let frame = formula.layout?.frame,
+                  let turned = formula.structure.flatMap({ Chemistry.change($0, "turn", 0) }) else { return }
+            var new = formula
+            new.structure = turned
+            // Around its middle.
+            let size = new.layout?.frame.size ?? frame.size
+            new.origin = CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+            new.moveText(by: .zero, on: note.size)
+            note.formulas[index] = new
         case .copy: UIPasteboard.general.string = formula.text
         case .delete:
             updatePage {

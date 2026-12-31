@@ -121,15 +121,20 @@ extension Structure {
         if atom.hydrogens > 1 { hydrogens += small(atom.hydrogens, "₀₁₂₃₄₅₆₇₈₉") }
         var charge = abs(atom.charge) > 1 ? small(abs(atom.charge), "⁰¹²³⁴⁵⁶⁷⁸⁹") : ""
         if atom.charge != 0 { charge += atom.charge > 0 ? "⁺" : "⁻" }
-        // The hydrogens go to the side without bonds, such as in HO–.
-        let others = bonds.compactMap { $0.from == index ? $0.to : $0.to == index ? $0.from : nil }
-        let lean: CGFloat = others.reduce(0) { $0 + atoms[$1].x - atom.x }
-        let isFlipped = lean > 0.1
+        let side = hydrogenSide(of: index)
         let font: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: fontSize), .foregroundColor: color]
         let symbol = (atom.label as NSString).size(withAttributes: font)
-        let before = isFlipped ? (hydrogens as NSString).size(withAttributes: font).width : 0
-        let text = isFlipped ? hydrogens + atom.label + charge : atom.label + hydrogens + charge
-        let corner = CGPoint(x: points[index].x - symbol.width / 2 - before, y: points[index].y - symbol.height / 2)
+        var corner = CGPoint(x: points[index].x - symbol.width / 2, y: points[index].y - symbol.height / 2)
+        var text = atom.label + charge
+        switch side {
+        case .right: text = atom.label + hydrogens + charge
+        case .left:
+            text = hydrogens + text
+            corner.x -= (hydrogens as NSString).size(withAttributes: font).width
+        case .above, .below:
+            let line = CGPoint(x: corner.x, y: corner.y + (side == .above ? -0.9 : 0.9) * fontSize)
+            (hydrogens as NSString).draw(at: line, withAttributes: font)
+        }
         (text as NSString).draw(at: corner, withAttributes: font)
     }
 }
@@ -150,6 +155,16 @@ private enum Part: Hashable {
     case atom(Int), bond(Int), ring(Int)
 }
 
+/// How the structure is corrected. The raw values are saved.
+private enum Way: String, CaseIterable {
+    case touch, draw
+}
+
+/// What a touch does.
+private enum Tool: Equatable {
+    case line, erase, charge(Int), element(String), group(String)
+}
+
 /// Letters that are being written on an atom, in the places of the screen.
 private struct Word {
     let atom: Int
@@ -161,12 +176,36 @@ private func bounds(of points: [CGPoint]) -> CGRect {
     points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
 }
 
+/// Back and forth at least five times, more often than in any letter.
+func isScribble(_ line: [CGPoint]) -> Bool {
+    func turns(_ places: [CGFloat]) -> Int {
+        guard let low = places.min(), let high = places.max(), high - low > 8 else { return 0 }
+        // Small movements are only the hand.
+        let swing = 0.4 * (high - low)
+        var (count, direction, far) = (0, CGFloat(0), places[0])
+        for place in places {
+            if direction == 0 {
+                if abs(place - far) > swing { (direction, far) = (place > far ? 1 : -1, place) }
+            } else if (place - far) * direction > 0 {
+                far = place
+            } else if (far - place) * direction > swing {
+                (count, direction, far) = (count + 1, -direction, place)
+            }
+        }
+        return count
+    }
+    return max(turns(line.map(\.x)), turns(line.map(\.y))) >= 4
+}
+
 /// Shows the handwriting, if there is any, beside the structure, which is corrected by drawing on it.
 struct StructureView: View {
     let draft: StructureDraft
     let onInsert: (Structure) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var steps: [Step]
+    @AppStorage("structureWay") private var way = Way.draw
+    /// Chosen below the structure, only for touching.
+    @State private var brush = Tool.line
     @State private var isErasing = false
     /// The atom or ring whose menu is open.
     @State private var menu: Part?
@@ -189,6 +228,7 @@ struct StructureView: View {
     private var structure: Structure { steps[steps.count - 1].structure }
     private var rings: [[Int]] { steps[steps.count - 1].rings }
     private var isNew: Bool { draft.handwriting != nil }
+    private var tool: Tool { isErasing ? .erase : way == .draw ? .line : brush }
 
     init(draft: StructureDraft, onInsert: @escaping (Structure) -> Void) {
         self.draft = draft
@@ -217,6 +257,7 @@ struct StructureView: View {
             }
             .navigationTitle(isNew ? "구조식 확인" : "구조식 편집")
             .navigationBarTitleDisplayMode(.inline)
+            .onPencilDoubleTap { _ in toggleEraser() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -271,33 +312,78 @@ struct StructureView: View {
     }
 
     private var hint: String {
-        if isErasing { return "지울 원자나 선을 터치하세요." }
+        switch tool {
+        case .erase: return "지울 원자나 선을 터치하거나, 여러 개를 한 번에 문질러 지우세요."
+        case .charge: return "전하를 바꿀 원자를 터치하세요."
+        case .element: return "원자를 터치하면 이 원소로 바뀌고, 원자에서 끌면 새로 붙습니다."
+        case .group: return "끝에 있는 원자를 터치하면 이 묶음으로 바뀌고, 다른 원자를 터치하거나 원자에서 끌면 새로 붙습니다."
+        case .line: break
+        }
         return (isNew ? "필기와 같은지 비교하세요. " : "")
             + "원자나 고리 안의 숫자를 터치하면 바꿀 수 있고, 선을 터치하면 단일·이중·삼중으로 바뀝니다. "
-            + "원자에서 선을 그으면 새로 붙고, 원자 위에 N이나 OH처럼 쓰면 바뀝니다."
+            + (way == .touch ? "원자에서 끌면 새로 붙습니다."
+                : "원자에서 선을 그으면 새로 붙고, 원자 위에 N이나 OH처럼 쓰면 바뀝니다. 지그재그로 덧칠하면 지워집니다.")
     }
 
     private var palette: some View {
-        HStack(spacing: 16) {
-            Button {
-                isErasing.toggle()
-                forgetWriting()
-            } label: {
-                Label("지우개", systemImage: "eraser")
-                    .padding(.horizontal, 12)
-                    .frame(height: 44)
-                    .background(isErasing ? Color.blue.opacity(0.2) : .clear, in: .rect(cornerRadius: 8))
-                    .contentShape(.rect)
+        VStack(spacing: 4) {
+            row {
+                Picker("편집 방식", selection: $way) {
+                    Text("터치").tag(Way.touch)
+                    Text("그리기").tag(Way.draw)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+                .onChange(of: way) { forgetWriting() }
+                choice("지우개", icon: "eraser", isOn: isErasing) { toggleEraser() }
+                choice("90° 회전", icon: "rotate.right") { change("turn", 0) }
+                choice("모양 정리", icon: "sparkles") { change("clean", 0) }
             }
-            .accessibilityAddTraits(isErasing ? .isSelected : [])
-            Button("모양 정리") {
-                forgetWriting()
-                change("clean", 0)
+            if way == .touch {
+                row {
+                    toolButton("선", .line)
+                    toolButton("전하 +1", .charge(1))
+                    toolButton("전하 −1", .charge(-1))
+                    ForEach(AtomLabel.elements, id: \.self) { toolButton($0, .element($0)) }
+                }
+                row { ForEach(AtomLabel.groups, id: \.0) { toolButton($0.0, .group($0.1)) } }
             }
-            .frame(height: 44)
         }
         .foregroundStyle(.black)
         .padding(.vertical, 8)
+    }
+
+    private func row(@ViewBuilder content: () -> some View) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 4, content: content).padding(.horizontal, 12) }
+    }
+
+    private func toolButton(_ name: String, _ kind: Tool) -> some View {
+        choice(name, isOn: tool == kind) {
+            brush = kind
+            isErasing = false
+        }
+    }
+
+    private func choice(_ name: String, icon: String? = nil, isOn: Bool = false, _ action: @escaping () -> Void) -> some View {
+        Button {
+            forgetWriting()
+            action()
+        } label: {
+            Group {
+                if let icon { Label(name, systemImage: icon) } else { Text(name) }
+            }
+            .frame(minWidth: 28)
+            .padding(.horizontal, 8)
+            .frame(height: 44)
+            .background(isOn ? Color.blue.opacity(0.2) : .clear, in: .rect(cornerRadius: 8))
+            .contentShape(.rect)
+        }
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func toggleEraser() {
+        forgetWriting()
+        isErasing.toggle()
     }
 
     @ViewBuilder private func options(for part: Part) -> some View {
@@ -351,7 +437,7 @@ struct StructureView: View {
             menu = nil
             action()
         } label: {
-            Text(name).frame(maxWidth: .infinity).frame(height: 44).contentShape(.rect)
+            Text(name).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity).frame(height: 44).contentShape(.rect)
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.roundedRectangle)
@@ -378,7 +464,10 @@ struct StructureView: View {
                 }
                 .stroke(.blue, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 Circle().fill(.blue.opacity(0.3)).frame(width: fontSize * 1.2, height: fontSize * 1.2).position(line.end)
-            } else if !isErasing {
+            } else if isErasing {
+                Path { $0.addLines(stroke) }
+                    .stroke(.gray.opacity(0.3), style: StrokeStyle(lineWidth: 16, lineCap: .round, lineJoin: .round))
+            } else if way == .draw {
                 Path { $0.addLines(stroke) }.stroke(.blue, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
             }
             Path { path in
@@ -461,7 +550,11 @@ struct StructureView: View {
 
     /// The bond that a line draws: to another atom, or to a new one. Letters stay around their atom.
     private func newBond(of stroke: [CGPoint], on sheet: Sheet) -> (from: Int, to: Int?, angle: CGFloat, end: CGPoint)? {
-        guard !isErasing, let first = stroke.first, let last = stroke.last, let from = sheet.atom(near: first) else { return nil }
+        switch tool {
+        case .erase, .charge: return nil
+        case .line, .element, .group: break
+        }
+        guard let first = stroke.first, let last = stroke.last, let from = sheet.atom(near: first) else { return nil }
         let start = sheet.points[from]
         let length = zip(stroke, stroke.dropFirst()).reduce(CGFloat(0)) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
         guard hypot(last.x - start.x, last.y - start.y) > 1.2 * sheet.fontSize,
@@ -478,11 +571,24 @@ struct StructureView: View {
         stroke = []
         guard !line.isEmpty else { return }
         let area = bounds(of: line), center = CGPoint(x: area.midX, y: area.midY)
+        let isLong = max(area.width, area.height) > 12
+        if isLong, isErasing || way == .draw && isScribble(line) {
+            // Letters that were not read yet go first.
+            if let index = words.firstIndex(where: { $0.area.insetBy(dx: -12, dy: -12).contains(center) }) {
+                words.remove(at: index)
+            } else {
+                erase(under: line, on: sheet)
+            }
+            return readSoon()
+        }
         if let bond = newBond(of: line, on: sheet) {
             if let to = bond.to {
                 change("connect", bond.from, to)
             } else {
-                change("attach", bond.from, ["group": "C", "angle": Double(bond.angle)] as [String: Any])
+                var new: [String: Any] = ["group": "C", "angle": Double(bond.angle)]
+                if case .element(let symbol) = tool { new["element"] = symbol }
+                if case .group(let group) = tool { new["group"] = group }
+                change("attach", bond.from, new)
             }
             return readSoon()
         }
@@ -491,12 +597,12 @@ struct StructureView: View {
             words[index].strokes.append(line)
             return readSoon()
         }
-        guard max(area.width, area.height) > 12 else {
+        guard isLong else {
             // After reading, the parts are in other places.
             if !words.isEmpty { readWords() } else if let part = self.part(at: center, on: sheet) { touch(part) }
             return
         }
-        if !isErasing, let atom = sheet.atom(near: center, within: 1.5) {
+        if way == .draw, let atom = sheet.atom(near: center, within: 1.5) {
             isUnread = false
             if let index = words.firstIndex(where: { $0.atom == atom }) {
                 words[index].strokes.append(line)
@@ -505,6 +611,22 @@ struct StructureView: View {
             }
         }
         readSoon()
+    }
+
+    private func erase(under line: [CGPoint], on sheet: Sheet) {
+        func isNear(_ point: CGPoint) -> Bool {
+            zip(line, line.dropFirst()).contains { a, b in
+                let (x, y) = (b.x - a.x, b.y - a.y)
+                let part = min(max(((point.x - a.x) * x + (point.y - a.y) * y) / max(x * x + y * y, 0.01), 0), 1)
+                return hypot(a.x + part * x - point.x, a.y + part * y - point.y) < 0.4 * sheet.fontSize
+            }
+        }
+        let atoms = sheet.points.indices.filter { isNear(sheet.points[$0]) }
+        let bonds = structure.bonds.indices.filter { index in
+            let (a, b) = (sheet.points[structure.bonds[index].from], sheet.points[structure.bonds[index].to])
+            return ([0.3, 0.5, 0.7] as [CGFloat]).contains { isNear(CGPoint(x: a.x + $0 * (b.x - a.x), y: a.y + $0 * (b.y - a.y))) }
+        }
+        if !atoms.isEmpty || !bonds.isEmpty { change("erase", 0, ["atoms": atoms, "bonds": bonds]) }
     }
 
     private func part(at point: CGPoint, on sheet: Sheet) -> Part? {
@@ -522,8 +644,20 @@ struct StructureView: View {
     private func touch(_ part: Part) {
         isUnread = false
         switch part {
-        case .atom(let index): if isErasing { change("removeAtom", index) } else { menu = part }
-        case .bond(let index): change(isErasing ? "removeBond" : "nextOrder", index)
+        case .atom(let index):
+            switch tool {
+            case .line: menu = part
+            case .erase: change("removeAtom", index)
+            case .charge(let by): change("charge", index, by)
+            case .element(let symbol): change("element", index, symbol)
+            case .group(let group): change("group", index, group)
+            }
+        case .bond(let index):
+            switch tool {
+            case .erase: change("removeBond", index)
+            case .charge: break
+            case .line, .element, .group: change("nextOrder", index)
+            }
         case .ring: if !isErasing { menu = part }
         }
     }
