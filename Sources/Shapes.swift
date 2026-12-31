@@ -457,15 +457,6 @@ extension PKDrawing {
         }
     }
 
-    /// Like `transformed(using:)`, but with new paths: the canvas keeps showing a stroke in its old place when only its transform changed.
-    func moved(by change: CGAffineTransform) -> PKDrawing {
-        PKDrawing(strokes: transformed(using: change).strokes.map { stroke in
-            PKStroke(
-                ink: stroke.ink, path: PKStrokePath(controlPoints: Array(stroke.path), creationDate: stroke.path.creationDate),
-                transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed)
-        })
-    }
-
     /// The direction of the longest straight line of the shapes, 0 for handwriting.
     var slant: CGFloat {
         let lines = strokes.filter(\.isShape).flatMap { zip($0.places, $0.places.dropFirst()) }

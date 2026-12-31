@@ -1,6 +1,17 @@
 import SwiftUI
 import PencilKit
 
+extension PKDrawing {
+    /// Like `transformed(using:)`, but with new paths: the canvas keeps showing a stroke in its old place when only its transform changed.
+    func moved(by change: CGAffineTransform) -> PKDrawing {
+        PKDrawing(strokes: transformed(using: change).strokes.map { stroke in
+            PKStroke(
+                ink: stroke.ink, path: PKStrokePath(controlPoints: Array(stroke.path), creationDate: stroke.path.creationDate),
+                transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed)
+        })
+    }
+}
+
 /// A molecule as it is drawn, with the places of its atoms measured in bonds.
 struct Structure: Codable, Equatable {
     struct Atom: Codable, Equatable {
