@@ -24,6 +24,8 @@ jobs:
       - name: Test on an iPad simulator
         run: |
           device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPad"))] | last | .udid')
+          # A simulator that is still starting often lets the first launch of the app time out.
+          xcrun simctl bootstatus "$device" -b
           xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -resultBundlePath build/test.xcresult ${{ matrix.tests }}
       - name: Export the test screenshots
         if: always()
