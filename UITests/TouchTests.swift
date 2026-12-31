@@ -396,12 +396,17 @@ final class TouchTests: XCTestCase {
         app.buttons["그리기"].firstMatch.tap()
         let bond = app.buttons["원자 2, N"].firstMatch, end = app.buttons["원자 1, C"].firstMatch
         let before = CGVector(dx: end.frame.midX - bond.frame.midX, dy: end.frame.midY - bond.frame.midY)
-        app.buttons["45° 회전"].firstMatch.tap()
-        sleep(1)
+        app.buttons["회전"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["+45°"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["+45°"].firstMatch.tap()
+        for _ in 1...3 { app.buttons["−1°"].firstMatch.tap() }
+        shoot("s7 turning")
+        app.staticTexts["구조식 확인"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["+45°"].firstMatch.waitForNonExistence(timeout: 5))
         shoot("s7 turned")
         let after = CGVector(dx: end.frame.midX - bond.frame.midX, dy: end.frame.midY - bond.frame.midY)
-        // The size can change, the direction is 45 degrees further.
-        XCTAssertEqual(cos(atan2(after.dy, after.dx) - atan2(before.dy, before.dx) - .pi / 4), 1, accuracy: 0.01)
+        // The size can change, the direction is 42 degrees further.
+        XCTAssertEqual(cos(atan2(after.dy, after.dx) - atan2(before.dy, before.dx) - 42 * .pi / 180), 1, accuracy: 0.002)
         app.buttons["모양 정리"].firstMatch.tap()
         shoot("s3 cleaned")
         app.buttons["노트에 넣기"].tap()
@@ -711,9 +716,9 @@ final class TouchTests: XCTestCase {
         shoot("p7 let go")
     }
 
-    func testCopiesAndPastesByTouch() throws {
-        continueAfterFailure = false
-        let structure = Structure(
+    /// HO–CH₂–CH₃
+    private var ethanol: Structure {
+        Structure(
             atoms: [
                 .init(x: 0, y: 0, label: "O", charge: 0, hydrogens: 1, bonds: 1, hasTooManyBonds: false),
                 .init(x: 1, y: 0.5, label: "C", charge: 0, hydrogens: 2, bonds: 2, hasTooManyBonds: false),
@@ -732,9 +737,122 @@ final class TouchTests: XCTestCase {
               2  3  1  0
             M  END
             """)
+    }
+
+    func testDrawsStructuresAndErasesWide() throws {
+        continueAfterFailure = false
+        let formula = Formula(text: "CCO", ink: PKDrawing(), origin: CGPoint(x: 300, y: 100), fontSize: 24, structure: ethanol)
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note(title: "Draws", formulas: [formula])), as: UTF8.self)
+        app.launchArguments = ["-fingerDraws", "<true/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["note"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        func place(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func atom(_ name: String) -> XCUIElement { app.buttons[name].firstMatch }
+        func center(_ element: XCUIElement) -> XCUICoordinate { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)) }
+        /// From the first atom to the second one, in degrees.
+        func direction(_ first: String, _ second: String) -> CGFloat {
+            let (a, b) = (atom(first).frame, atom(second).frame)
+            return atan2(b.midY - a.midY, b.midX - a.midX) * 180 / .pi
+        }
+
+        // Turned on the page with the handle at the bottom left, by an angle of the user's choice.
+        app.buttons["펜"].firstMatch.tap()
+        let frame = try XCTUnwrap(formula.layout?.frame)
+        place(frame.midX, frame.midY).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["편집"].firstMatch.waitForExistence(timeout: 5))
+        shoot("t1 handle")
+        let handle = CGPoint(x: frame.minX - 8, y: frame.maxY + 8)
+        let (x, y) = (handle.x - frame.midX, handle.y - frame.midY), angle = CGFloat(50) * .pi / 180
+        place(handle.x, handle.y).press(forDuration: 0.1, thenDragTo: place(
+            frame.midX + x * cos(angle) - y * sin(angle), frame.midY + x * sin(angle) + y * cos(angle)))
+        shoot("t2 turned")
+        let draw = app.buttons["구조식 그리기"].firstMatch
+        draw.tap()
+        // With this tool a touch opens it at once.
+        place(frame.midX, frame.midY).tap()
+        XCTAssertTrue(app.navigationBars["구조식 편집"].waitForExistence(timeout: 5))
+        shoot("t3 opened")
+        // It was at 26.6 degrees.
+        XCTAssertEqual(direction("원자 1, O", "원자 2, C"), 76.6, accuracy: 4)
+        app.buttons["취소"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["구조식 편집"].waitForNonExistence(timeout: 5))
+
+        // A touch beside it starts a new one on an empty sheet.
+        place(800, 200).tap()
+        let sheet = app.navigationBars["구조식 그리기"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        shoot("t4 empty")
+        let done = app.buttons["완료"].firstMatch
+        XCTAssertFalse(done.isEnabled)
+        app.buttons["그리기"].firstMatch.tap()
+        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 100, dy: 60)))
+        XCTAssertTrue(atom("원자 2, C").waitForExistence(timeout: 5))
+        center(atom("원자 2, C")).press(forDuration: 0.05, thenDragTo: center(atom("원자 2, C")).withOffset(CGVector(dx: 80, dy: -46)))
+        XCTAssertTrue(atom("원자 3, C").waitForExistence(timeout: 5))
+        shoot("t5 drawn")
+        for _ in 1...2 { app.buttons["되돌리기"].firstMatch.tap() }
+        XCTAssertTrue(atom("원자 1, C").waitForNonExistence(timeout: 5))
+        app.buttons["벤젠"].firstMatch.tap()
+        XCTAssertTrue(atom("고리 1, 6각형").waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        shoot("t6 benzene on the page")
+        // The first line can also be drawn on the page.
+        place(300, 400).press(forDuration: 0.05, thenDragTo: place(420, 460))
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertTrue(atom("원자 2, C").waitForExistence(timeout: 5))
+        shoot("t7 begun on the page")
+        done.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        shoot("t8 on the page")
+
+        // The thick eraser takes a line that it passes at some distance, the thin one does not. Then the same for a part of the line.
+        app.buttons["펜"].firstMatch.tap()
+        place(600, 450).press(forDuration: 0.05, thenDragTo: place(900, 450))
+        shoot("t9 line")
+        app.buttons["지우개"].firstMatch.tap()
+        for (kind, name) in [("획 단위", "whole"), ("문지른 만큼", "part")] {
+            app.buttons[kind].firstMatch.tap()
+            for width in ["가늘게", "굵게"] {
+                let button = app.buttons[width].firstMatch
+                if !button.isSelected { button.tap() }
+                place(700, 470).press(forDuration: 0.05, thenDragTo: place(800, 470))
+                shoot("u1 \(name) \(width)")
+            }
+            app.buttons["실행 취소"].firstMatch.tap()
+            shoot("u2 \(name) undone")
+        }
+        app.buttons["획 단위"].firstMatch.tap()
+        place(750, 450).tap()
+        shoot("u3 tapped")
+        app.buttons["지우개"].firstMatch.tap()
+        XCTAssertTrue(app.sliders.firstMatch.waitForExistence(timeout: 5))
+        shoot("u4 options")
+        place(500, 550).tap()
+        XCTAssertTrue(app.sliders.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["보통"].firstMatch.tap()
+        app.buttons["펜"].firstMatch.tap()
+    }
+
+    func testCopiesAndPastesByTouch() throws {
+        continueAfterFailure = false
         let note = Note(title: "Copies", formulas: [
             Formula(text: "H₂O", ink: PKDrawing(), origin: CGPoint(x: 100, y: 80), fontSize: 30),
-            Formula(text: "CCO", ink: PKDrawing(), origin: CGPoint(x: 300, y: 80), fontSize: 20, structure: structure)
+            Formula(text: "CCO", ink: PKDrawing(), origin: CGPoint(x: 300, y: 80), fontSize: 20, structure: ethanol)
         ])
         let app = XCUIApplication()
         app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)

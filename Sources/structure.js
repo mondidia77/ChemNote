@@ -63,15 +63,20 @@ function readSmiles(smiles) {
   return describeNew(Molecule.fromSmiles(smiles));
 }
 
-/** How far most bonds are from a multiple of 30 degrees. */
+/** The way round to the nearest multiple of 30 degrees. */
+const offGrid = angle => angle - Math.round(angle / (Math.PI / 6)) * Math.PI / 6;
+
+/** How far the most bonds that agree are from a multiple of 30 degrees. Null when none do, such as in a ring of five. */
 function tilt(m) {
-  let cos = 0, sin = 0;
-  for (let i = 0; i < m.getAllBonds(); i++) {
-    const angle = 12 * direction(m, m.getBondAtom(0, i), m.getBondAtom(1, i));
-    cos += Math.cos(angle);
-    sin += Math.sin(angle);
+  const angles = [];
+  for (let i = 0; i < m.getAllBonds(); i++) angles.push(offGrid(direction(m, m.getBondAtom(0, i), m.getBondAtom(1, i))));
+  let best = [];
+  for (const angle of angles) {
+    const same = angles.map(other => offGrid(other - angle)).filter(other => Math.abs(other) < 0.02).map(other => other + angle);
+    if (same.length > best.length) best = same;
   }
-  return Math.atan2(sin, cos) / 12;
+  if (best.length < Math.min(2, angles.length) || !best.length) return null;
+  return offGrid(best.reduce((sum, angle) => sum + angle, 0) / best.length);
 }
 
 /** Turns a clean drawing the way the atoms were before. Atoms without an old place, at the end, are ignored. */
@@ -106,14 +111,14 @@ function turnLike(m, places, goal) {
     if (type === Molecule.cBondTypeDown) m.setBondType(i, Molecule.cBondTypeUp);
   }
   // Handwriting is never straight. The short way round, because the grid repeats every 30 degrees.
-  const rest = goal - tilt(m);
-  turn(1, rest - Math.round(rest / (Math.PI / 6)) * Math.PI / 6);
+  const off = tilt(m);
+  if (off !== null) turn(1, offGrid(goal - off));
 }
 
 /** Draws the molecule anew, turned as it was. Only the first atoms, as many as given, had a place. */
 function redraw(m, count, isHandwriting = false) {
-  // After turning by 45 degrees the bonds are halfway between the multiples of 30.
-  const goal = !isHandwriting && Math.abs(tilt(m)) > Math.PI / 24 ? Math.PI / 12 : 0;
+  // What the user turned stays turned.
+  const goal = isHandwriting ? 0 : tilt(m) ?? 0;
   const places = [];
   for (let i = 0; i < count; i++) places.push({ x: m.getAtomX(i), y: m.getAtomY(i) });
   const shared = [];
@@ -279,12 +284,13 @@ const changes = {
     bonds.sort(last).forEach(bond => m.deleteBond(bond));
     atoms.sort(last).forEach(atom => m.deleteAtom(atom));
   },
-  /** 45 degrees to the right. */
-  turn: m => {
+  /** To the right. */
+  turn: (m, _, degrees) => {
+    const [cos, sin] = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
     for (let i = 0; i < m.getAllAtoms(); i++) {
       const [x, y] = [m.getAtomX(i), m.getAtomY(i)];
-      m.setAtomX(i, (x - y) * Math.SQRT1_2);
-      m.setAtomY(i, (x + y) * Math.SQRT1_2);
+      m.setAtomX(i, x * cos - y * sin);
+      m.setAtomY(i, x * sin + y * cos);
     }
   },
   clean: m => redraw(m, m.getAllAtoms()),

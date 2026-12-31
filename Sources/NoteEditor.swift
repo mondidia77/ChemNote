@@ -84,7 +84,8 @@ struct NoteEditor: View {
             pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
             marks: found, currentMark: currentFound, isReadingPDF: $isReadingPDF, onFailure: { error = $0 },
-            tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, to: $1) }, capture: note.capture
+            tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, to: $1) },
+            onDraw: { draft = StructureDraft(point: $0, structure: Chemistry.read($1) ?? .empty) }, capture: note.capture
         )
         .background(Color(.systemGray5))
     }
@@ -248,15 +249,9 @@ struct NoteEditor: View {
             guard let structure = formula.structure else { return }
             draft = StructureDraft(id: formula.id, structure: structure)
         case .turnStructure:
-            guard let index = note.formulas.firstIndex(where: { $0.id == formula.id }), let frame = formula.layout?.frame,
-                  let turned = formula.structure.flatMap({ Chemistry.change($0, "turn", 0) }) else { return }
-            var new = formula
-            new.structure = turned
-            // Around its middle.
-            let size = new.layout?.frame.size ?? frame.size
-            new.origin = CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
-            new.moveText(by: .zero, on: note.size)
-            note.formulas[index] = new
+            guard let index = note.formulas.firstIndex(where: { $0.id == formula.id }),
+                  let turned = formula.structure.flatMap({ Chemistry.change($0, "turn", 0, 45) }) else { return }
+            note.formulas[index].turn(to: turned, on: note.size)
         case .copy: UIPasteboard.general.string = formula.text
         case .delete:
             updatePage {
@@ -383,6 +378,18 @@ struct NoteEditor: View {
     }
 
     private func finish(_ draft: StructureDraft, with structure: Structure) {
+        if let point = draft.point {
+            // Looks the same size at every zoom.
+            let fontSize = min(max(18 / (ref.view?.zoomScale ?? 1), 12), 36)
+            let size = structure.size(fontSize: fontSize)
+            var formula = Formula(text: structure.smiles, ink: PKDrawing(), origin: CGPoint(
+                x: max(min(point.x - size.width / 2, note.size.width - size.width), 0),
+                y: max(min(point.y - size.height / 2, note.size.height - size.height), 0)), fontSize: fontSize)
+            formula.structure = structure
+            note.formulas.append(formula)
+            selected = formula.id
+            return
+        }
         guard let area = draft.area else {
             // Already on the page, where it keeps its corner and the size of its letters.
             guard let index = note.formulas.firstIndex(where: { $0.id == draft.id }) else { return }

@@ -123,7 +123,7 @@ final class ChemNoteTests: XCTestCase {
             var turned = try XCTUnwrap(Chemistry.read(smiles))
             for step in 1...8 {
                 let before = turned
-                turned = try XCTUnwrap(Chemistry.change(before, "turn", 0))
+                turned = try XCTUnwrap(Chemistry.change(before, "turn", 0, 45))
                 XCTAssertEqual(turned.smiles, before.smiles)
                 let (x, y) = (before.atoms[1].x - before.atoms[0].x, before.atoms[1].y - before.atoms[0].y)
                 XCTAssertEqual(turned.atoms[1].x - turned.atoms[0].x, (x - y) * 0.7071, accuracy: 0.01)
@@ -144,6 +144,21 @@ final class ChemNoteTests: XCTestCase {
                 add(shot)
             }
         }
+        // By any angle, and drawn anew it keeps that too.
+        let free = try XCTUnwrap(Chemistry.change(phenol, "turn", 0, 20.0))
+        let shown = phenol.turned(by: 20 * .pi / 180)
+        for structure in [shown, try XCTUnwrap(Chemistry.change(free, "clean", 0))] {
+            for (one, other) in zip(structure.atoms, free.atoms) {
+                XCTAssertEqual(one.x - structure.atoms[0].x, other.x - free.atoms[0].x, accuracy: 0.02)
+                XCTAssertEqual(one.y - structure.atoms[0].y, other.y - free.atoms[0].y, accuracy: 0.02)
+            }
+        }
+        var placed = Formula(text: "", ink: PKDrawing(), origin: CGPoint(x: 300, y: 300), fontSize: 20, structure: phenol)
+        let old = try XCTUnwrap(placed.layout?.frame)
+        placed.turn(to: free, on: notePageSize)
+        XCTAssertEqual(try XCTUnwrap(placed.layout?.frame.midX), old.midX, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(placed.layout?.frame.midY), old.midY, accuracy: 0.1)
+
         func amine(_ ends: [(CGFloat, CGFloat)]) -> Structure {
             let places = [(CGFloat(0), CGFloat(0))] + ends
             return Structure(
@@ -204,6 +219,51 @@ final class ChemNoteTests: XCTestCase {
         let before = try XCTUnwrap(formula.layout).frame
         formula.scaleText(by: 2)
         XCTAssertEqual(try XCTUnwrap(formula.layout).frame.width, before.width * 2, accuracy: 0.1)
+    }
+
+    func testStartsAStructureWithOneLine() throws {
+        func walk(_ corners: [CGPoint]) -> [CGPoint] {
+            zip(corners, corners.dropFirst()).flatMap { a, b in
+                (0..<20).map { CGPoint(x: a.x + (b.x - a.x) * CGFloat($0) / 20, y: a.y + (b.y - a.y) * CGFloat($0) / 20 + CGFloat($0 % 2)) }
+            } + corners.suffix(1)
+        }
+        func ring(_ count: Int) -> [CGPoint] {
+            (0...count).map { index in
+                let angle = CGFloat(index % count) * 2 * .pi / CGFloat(count)
+                return CGPoint(x: 200 + 80 * cos(angle), y: 200 + 80 * sin(angle))
+            }
+        }
+        for (line, smiles) in [
+            ([CGPoint(x: 0, y: 0), CGPoint(x: 90, y: 10)], "CC"), ([CGPoint(x: 0, y: 0), CGPoint(x: 15, y: 5)], "CC"),
+            ((0...5).map { CGPoint(x: 60 * CGFloat($0), y: $0 % 2 == 0 ? 0 : 35) }, "CCCCCC"),
+            (ring(6), "C1CCCCC1"), (ring(5), "C1CCCC1"), (ring(3), "C1CC1")
+        ] {
+            XCTAssertEqual(Chemistry.read(walk(line))?.smiles, Chemistry.read(smiles)?.smiles, smiles)
+        }
+        XCTAssertEqual(Chemistry.read(ring(40))?.smiles, Chemistry.read("C1CCCCC1")?.smiles)
+        XCTAssertNil(Chemistry.read([CGPoint]()))
+        XCTAssertNil(Chemistry.change(.empty, "clean", 0))
+        XCTAssertEqual(Chemistry.rings(of: .empty), [])
+    }
+
+    func testErasesAsWideAsChosen() throws {
+        var tools = ToolSettings()
+        tools.kind = .eraser
+        tools.erasesStrokes = false
+        for width in [ToolSettings.eraserRange.lowerBound, 37, ToolSettings.eraserRange.upperBound] {
+            tools.points = width
+            XCTAssertEqual(try XCTUnwrap(tools.tool as? PKEraserTool).width, width, accuracy: 0.1)
+        }
+        XCTAssertEqual(tools.penWidths, ToolSettings().penWidths)
+
+        let line = CleanShape(points: [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100)]).stroke(with: PKInkingTool(.pen, color: .black, width: 4))
+        func isTouched(_ y: CGFloat, _ radius: CGFloat) -> Bool {
+            line.isTouched(from: CGPoint(x: 150, y: y), to: CGPoint(x: 250, y: y), within: radius, in: line.renderBounds)
+        }
+        XCTAssertTrue(isTouched(130, 30))
+        XCTAssertFalse(isTouched(130, 20))
+        // Fast across it, without a point on the line.
+        XCTAssertTrue(line.isTouched(from: CGPoint(x: 200, y: 50), to: CGPoint(x: 205, y: 150), within: 2, in: line.renderBounds))
     }
 
     func testReadsLabelsWrittenOnAtoms() throws {

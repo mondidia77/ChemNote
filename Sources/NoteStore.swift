@@ -35,6 +35,20 @@ struct Structure: Codable, Equatable {
     /// Keeps everything that the chemistry library needs to change it.
     var molfile: String
 
+    /// Nothing drawn yet.
+    static let empty = Structure(atoms: [], bonds: [], smiles: "", molfile: "")
+
+    /// Only for showing it while it is being turned. The molfile stays as it was.
+    func turned(by angle: CGFloat) -> Structure {
+        var new = self
+        for index in atoms.indices {
+            let (x, y) = (atoms[index].x, atoms[index].y)
+            new.atoms[index].x = x * cos(angle) - y * sin(angle)
+            new.atoms[index].y = x * sin(angle) + y * cos(angle)
+        }
+        return new
+    }
+
     enum Side { case left, right, above, below }
 
     /// Where the hydrogens of an atom are written: where no bond is, such as in HO–.
@@ -153,6 +167,15 @@ struct Formula: Codable, Equatable, Identifiable {
             x: min(max(frame.minX + distance.width, 0), page.width - 40),
             y: min(max(frame.minY + distance.height, 0), page.height - 40)
         )
+    }
+
+    /// Shows the turned structure, around the same middle.
+    mutating func turn(to turned: Structure, on page: CGSize) {
+        guard let frame = layout?.frame else { return }
+        structure = turned
+        let size = layout?.frame.size ?? frame.size
+        origin = CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+        moveText(by: .zero, on: page)
     }
 
     /// Resizes from the top left corner.

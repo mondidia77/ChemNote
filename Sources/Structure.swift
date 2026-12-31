@@ -23,6 +23,28 @@ enum Chemistry {
         return call("readDrawing", [String(decoding: json, as: UTF8.self)])
     }
 
+    /// The chain or ring that one line makes on an empty sheet.
+    static func read(_ line: [CGPoint]) -> Structure? {
+        guard let first = line.first, let last = line.last else { return nil }
+        let shape = cleanShape(line)
+        var corners = shape?.points ?? [first, last]
+        // A ring of six drawn quickly looks like a circle.
+        if shape?.hasCorners == false {
+            let box = bounds(of: corners)
+            corners = (0...6).map { step in
+                let angle = CGFloat(step % 6) * .pi / 3 - .pi / 2
+                return CGPoint(x: box.midX + box.width / 2 * cos(angle), y: box.midY + box.height / 2 * sin(angle))
+            }
+        }
+        let isRing = corners.count > 3 && corners[0] == corners[corners.count - 1]
+        if isRing { corners.removeLast() }
+        let atoms = corners.enumerated().map { StructureReading.Atom(id: $0, element: "C", charge: 0, x: $1.x, y: $1.y) }
+        let bonds = (1..<corners.count + (isRing ? 1 : 0)).map {
+            StructureReading.Bond(from: $0 - 1, to: $0 % corners.count, order: 1, wedge: 0)
+        }
+        return read(StructureReading(atoms: atoms, bonds: bonds, uncertain: []))
+    }
+
     /// Nil when nothing would be left.
     static func change(_ structure: Structure, _ name: String, _ index: Int, _ value: Any = 0) -> Structure? {
         call("change", [structure.molfile, name, index, value, structure.bonds.map(\.side)])
@@ -145,6 +167,8 @@ struct StructureDraft: Identifiable {
     /// Only of what was just read, like `area`.
     var handwriting: Data?
     var area: CGRect?
+    /// The middle of a new one on the page.
+    var point: CGPoint?
     let structure: Structure
     /// What the AI was not sure about.
     var uncertain: [String] = []
@@ -214,6 +238,9 @@ struct StructureView: View {
     /// Reads the words when the hand rests.
     @State private var pause: Task<Void, Never>?
     @State private var isUnread = false
+    @State private var isTurning = false
+    /// In degrees, until the choice of the angle is closed.
+    @State private var angle = 0.0
 
     private struct Step {
         let structure: Structure
@@ -225,15 +252,21 @@ struct StructureView: View {
         }
     }
 
-    private var structure: Structure { steps[steps.count - 1].structure }
+    private var structure: Structure {
+        let now = steps[steps.count - 1].structure
+        return angle == 0 ? now : now.turned(by: angle * .pi / 180)
+    }
     private var rings: [[Int]] { steps[steps.count - 1].rings }
     private var isNew: Bool { draft.handwriting != nil }
+    private var isEmpty: Bool { structure.atoms.isEmpty }
     private var tool: Tool { isErasing ? .erase : way == .draw ? .line : brush }
 
     init(draft: StructureDraft, onInsert: @escaping (Structure) -> Void) {
         self.draft = draft
         self.onInsert = onInsert
-        _steps = State(initialValue: [Step(draft.structure)])
+        // What was drawn on the page can be undone too.
+        let isStarted = draft.point != nil && !draft.structure.atoms.isEmpty
+        _steps = State(initialValue: (isStarted ? [Step(.empty)] : []) + [Step(draft.structure)])
     }
 
     var body: some View {
@@ -255,7 +288,7 @@ struct StructureView: View {
                 Divider()
                 notes.padding()
             }
-            .navigationTitle(isNew ? "구조식 확인" : "구조식 편집")
+            .navigationTitle(isNew ? "구조식 확인" : draft.point == nil ? "구조식 편집" : "구조식 그리기")
             .navigationBarTitleDisplayMode(.inline)
             .onPencilDoubleTap { _ in toggleEraser() }
             .toolbar {
@@ -269,9 +302,11 @@ struct StructureView: View {
                     Button(isNew ? "노트에 넣기" : "완료") {
                         // Also what was written just now.
                         guard readWords() else { return }
+                        finishTurn()
                         onInsert(structure)
                         dismiss()
                     }
+                    .disabled(isEmpty)
                 }
             }
         }
@@ -319,6 +354,9 @@ struct StructureView: View {
     }
 
     private var hint: String {
+        if isEmpty {
+            return "첫 선을 그으세요. 지그재그로 그으면 사슬이 되고, 이어서 닫으면 고리가 됩니다. 빈 곳을 터치하면 탄소 하나로 시작합니다."
+        }
         switch tool {
         case .erase: return "지울 원자나 선을 터치하거나, 여러 개를 한 번에 문질러 지우세요."
         case .charge: return "전하를 바꿀 원자를 터치하세요."
@@ -344,8 +382,17 @@ struct StructureView: View {
                 .frame(width: 150)
                 .onChange(of: way) { forgetWriting() }
                 choice("지우개", icon: "eraser", isOn: isErasing) { toggleEraser() }
-                choice("45° 회전", icon: "rotate.right") { change("turn", 0) }
+                choice("회전", icon: "rotate.right", isOn: isTurning) { isTurning = !isEmpty }
+                    .popover(isPresented: $isTurning) { turning.environment(\.colorScheme, .light).presentationBackground(.white) }
+                    .onChange(of: isTurning) { if !isTurning { finishTurn() } }
                 choice("모양 정리", icon: "sparkles") { change("clean", 0) }
+            }
+            if isEmpty {
+                row {
+                    ForEach([("벤젠", "c1ccccc1"), ("사이클로헥세인", "C1CCCCC1"), ("사이클로펜테인", "C1CCCC1")], id: \.0) { ring in
+                        choice(ring.0) { start(with: Chemistry.read(ring.1)) }
+                    }
+                }
             }
             if way == .touch {
                 row {
@@ -387,6 +434,46 @@ struct StructureView: View {
             .contentShape(.rect)
         }
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private var turning: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("회전 각도").font(.headline)
+                Spacer()
+                Text("\(Int(angle.rounded()))°").monospacedDigit()
+            }
+            Slider(value: $angle, in: -180...180, step: 1) { Text("회전 각도") }
+            HStack(spacing: 6) {
+                ForEach([-45, -1, 1, 45], id: \.self) { step in
+                    option(step > 0 ? "+\(step)°" : "−\(-step)°") { angle = remainder(angle + Double(step), 360) }
+                }
+            }
+        }
+        .padding()
+        .frame(width: 320)
+    }
+
+    /// One step to undo, however long the angle was looked for.
+    private func finishTurn() {
+        let degrees = angle
+        guard degrees != 0 else { return }
+        if let turned = Chemistry.change(steps[steps.count - 1].structure, "turn", 0, degrees) { steps.append(Step(turned)) }
+        angle = 0
+    }
+
+    private func start(with new: Structure?) {
+        if let new { steps.append(Step(new)) }
+    }
+
+    /// One atom, or what was chosen below.
+    private func startWithTouch() {
+        switch tool {
+        case .erase: break
+        case .group(let group): start(with: Chemistry.read(group))
+        case .element(let symbol): start(with: Chemistry.read("C").flatMap { Chemistry.change($0, "element", 0, symbol) })
+        case .line, .charge: start(with: Chemistry.read("C"))
+        }
     }
 
     private func toggleEraser() {
@@ -475,7 +562,7 @@ struct StructureView: View {
             } else if isErasing {
                 Path { $0.addLines(stroke) }
                     .stroke(.gray.opacity(0.3), style: StrokeStyle(lineWidth: 16, lineCap: .round, lineJoin: .round))
-            } else if way == .draw {
+            } else if way == .draw || isEmpty {
                 Path { $0.addLines(stroke) }.stroke(.blue, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
             }
             Path { path in
@@ -569,7 +656,10 @@ struct StructureView: View {
               length < 1.3 * hypot(last.x - first.x, last.y - first.y) else { return nil }
         if let to = sheet.atom(near: last), to != from { return (from, to, 0, sheet.points[to]) }
         let step = CGFloat.pi / 12
-        let angle = (atan2(last.y - start.y, last.x - start.x) / step).rounded() * step
+        // Measured from another bond, because the structure can be turned.
+        let other = structure.bonds.first { $0.from == from || $0.to == from }.map { sheet.points[$0.from == from ? $0.to : $0.from] }
+        let base = other.map { atan2($0.y - start.y, $0.x - start.x) } ?? 0
+        let angle = base + ((atan2(last.y - start.y, last.x - start.x) - base) / step).rounded() * step
         let far = 2 * sheet.fontSize
         return (from, nil, angle, CGPoint(x: start.x + far * cos(angle), y: start.y + far * sin(angle)))
     }
@@ -580,6 +670,10 @@ struct StructureView: View {
         guard !line.isEmpty else { return }
         let area = bounds(of: line), center = CGPoint(x: area.midX, y: area.midY)
         let isLong = max(area.width, area.height) > 12
+        if isEmpty {
+            if isLong, !isErasing { start(with: Chemistry.read(line)) } else { startWithTouch() }
+            return
+        }
         if isLong, isErasing || way == .draw && isScribble(line) {
             // Letters that were not read yet go first.
             if let index = words.firstIndex(where: { $0.area.insetBy(dx: -12, dy: -12).contains(center) }) {

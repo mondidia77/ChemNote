@@ -103,6 +103,8 @@ struct NoteCanvas: UIViewRepresentable {
     let ref: CanvasRef
     let onAction: (TextAction, Formula) -> Void
     let onConvert: (PKDrawing, Conversion) -> Void
+    /// Starts a structure around a point, with the line that was drawn there, if any.
+    let onDraw: (CGPoint, [CGPoint]) -> Void
     let capture: (CGRect) -> UIImage
 
     func makeUIView(context: Context) -> PageCanvas {
@@ -162,7 +164,9 @@ struct NoteCanvas: UIViewRepresentable {
         /// The keyboard input for one text, and that text as it was before.
         private var editing: (view: UITextView, before: Formula)?
         /// The text under the finger as it was when the finger landed.
-        private var grabbed: (formula: Formula, resizing: Bool)?
+        private var grabbed: (formula: Formula, handle: Handle?, start: CGPoint)?
+        /// How far the dragged structure is turned.
+        private var turnedBy: CGFloat?
         /// The same text at the finger's position. Saved only when the finger lifts,
         /// because every change to the note writes its file.
         private var dragged: Formula?
@@ -199,6 +203,10 @@ struct NoteCanvas: UIViewRepresentable {
         /// Shows where the eraser is, also while the Pencil only hovers.
         private let eraserMark = CAShapeLayer()
         private let hover = UIHoverGestureRecognizer()
+        /// The strokes that are left while whole strokes are erased, the page before that, and where the eraser was last.
+        private var erasing: (left: [(stroke: PKStroke, area: CGRect)], before: PKDrawing, last: CGPoint)?
+        /// Whether the touch of a tap also writes, so that a finger beside the Pencil erases nothing.
+        private var tapWrites = false
         private var tapeViews: [TapeView] = []
         private let markLayers = [CAShapeLayer(), CAShapeLayer()]
         private var pdfPages: PDFPages?
@@ -270,6 +278,7 @@ struct NoteCanvas: UIViewRepresentable {
             layer.takesTouch = { [weak self] in self?.takesTouch(at: $0, isTouch: $1) ?? false }
             tap.addTarget(self, action: #selector(tapped))
             tap.require(toFail: doubleTap)
+            tap.delegate = self
             doubleTap.numberOfTapsRequired = 2
             doubleTap.addTarget(self, action: #selector(doubleTapped))
             doubleTap.delegate = self
@@ -345,7 +354,11 @@ struct NoteCanvas: UIViewRepresentable {
 
         private var isLassoing: Bool { parent.tools.kind == .lasso }
         /// Tools whose drags are handled here instead of by the canvas.
-        private var isPicking: Bool { isLassoing || isShaping || isTaping || [.select, .read].contains(parent.tools.kind) }
+        private var isPicking: Bool {
+            isLassoing || isShaping || isTaping || isDrawingStructure || isErasingStrokes || [.select, .read].contains(parent.tools.kind)
+        }
+        private var isDrawingStructure: Bool { parent.tools.kind == .structure }
+        private var isErasingStrokes: Bool { parent.tools.kind == .eraser && parent.tools.erasesStrokes }
         private var isTaping: Bool { parent.tools.kind == .tape }
         private var isWriting: Bool { parent.tools.kind == .pen || parent.tools.kind == .highlighter }
         private var isShaping: Bool { parent.tools.kind == .shape }
@@ -382,6 +395,10 @@ struct NoteCanvas: UIViewRepresentable {
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             let point = touch.location(in: layer)
             if gesture == shapeTap || gesture == pasteHold { return true }
+            if gesture == tap {
+                tapWrites = touch.type == .pencil || parent.fingerDraws
+                return true
+            }
             if gesture == lasso, gesture.numberOfTouches == 0 { lassoStart = point }
             // Beside the texts a single tap then does not have to wait for a second one.
             if gesture == doubleTap { return text(at: point) != nil }
@@ -401,22 +418,24 @@ struct NoteCanvas: UIViewRepresentable {
             // A tape can also begin on a text, to cover it.
             if gesture == lasso { return isPicked || isTaping || text(at: point) == nil }
             // A second finger must not replace the text that is being dragged.
-            if gesture.numberOfTouches == 0 { grabbed = isPicked || isTaping ? nil : text(at: point) }
+            if gesture.numberOfTouches == 0 { grabbed = isPicked || isTaping ? nil : text(at: point).map { ($0.formula, $0.handle, point) } }
             // Beside the texts, which only the text tool allows here, a drag scrolls.
             return grabbed != nil
         }
 
-        /// The topmost text at a point on the page, and whether the point is on its resize handle.
-        private func text(at point: CGPoint) -> (formula: Formula, resizing: Bool)? {
+        /// The topmost text at a point on the page, and the handle of it that the point is on.
+        private func text(at point: CGPoint) -> (formula: Formula, handle: Handle?)? {
             // Not through a tape.
             guard tape(at: point) == nil else { return nil }
             let placed = parent.formulas.filter { $0.ink != nil }
             if let formula = placed.first(where: { $0.id == parent.selected }), let frame = formula.layout?.frame {
                 let corner = SelectionOutline.frame(around: frame)
-                if hypot(point.x - corner.maxX, point.y - corner.maxY) <= 22 / layer.transform.a { return (formula, true) }
+                let resize = hypot(point.x - corner.maxX, point.y - corner.maxY)
+                let turn = formula.structure == nil ? .infinity : hypot(point.x - corner.minX, point.y - corner.maxY)
+                if min(resize, turn) <= 22 / layer.transform.a { return (formula, turn < resize ? .turn : .resize) }
             }
             let hit = placed.last { $0.layout?.frame.insetBy(dx: -6, dy: -6).contains(point) == true }
-            return hit.map { ($0, false) }
+            return hit.map { ($0, nil) }
         }
 
         @objc private func tapped() {
@@ -440,8 +459,15 @@ struct NoteCanvas: UIViewRepresentable {
                 showPasteMenu(at: point)
             }
             if isTyping, formula == nil { type(at: point) }
+            if isDrawingStructure, formula == nil { parent.onDraw(point, []) }
+            if isErasingStrokes, formula == nil, tapWrites {
+                beginErasing(at: point)
+                erase(to: point)
+                endErasing()
+            }
             guard let formula, let frame = formula.layout?.frame else { return }
             parent.selected = formula.id
+            if isDrawingStructure, formula.structure != nil { return parent.onAction(.editStructure, formula) }
             showMenu(at: CGPoint(x: frame.midX, y: frame.minY))
         }
 
@@ -608,7 +634,8 @@ struct NoteCanvas: UIViewRepresentable {
             for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
             lasso.isEnabled = editing == nil && (isPicking || isWriting)
             shapeTap.isEnabled = editing == nil && isWriting && !parent.fingerDraws
-            pasteHold.isEnabled = editing == nil && (isWriting && !parent.fingerDraws || isLassoing || isShaping || isTyping)
+            pasteHold.isEnabled = editing == nil
+                && (isWriting && !parent.fingerDraws || isLassoing || isShaping || isTyping || isDrawingStructure)
             let drawing: [UITouch.TouchType] = parent.fingerDraws ? [.direct, .indirectPointer, .pencil] : [.pencil]
             let selecting: [UITouch.TouchType] = parent.tools.kind == .select || isShaping || isWriting ? [.direct, .indirectPointer, .pencil] : drawing
             lasso.allowedTouchTypes = selecting.map { NSNumber(value: $0.rawValue) }
@@ -824,12 +851,47 @@ struct NoteCanvas: UIViewRepresentable {
                 return
             }
             let zoom = canvas.zoomScale
-            // One eraser has a width on the page, the other takes every stroke that it touches.
-            let radius = (parent.tools.tool as? PKEraserTool)?.eraserType == .bitmap ? 12 : 8 / zoom
+            let radius = parent.tools.points / 2
             eraserMark.lineWidth = 1.5 / zoom
             eraserMark.contentsScale = 2 * max(zoom, 1)
             eraserMark.path = CGPath(
                 ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius), transform: nil)
+        }
+
+        private func beginErasing(at point: CGPoint) {
+            guard let canvas = layer.superview as? PKCanvasView else { return }
+            erasing = (canvas.drawing.strokes.map { ($0, $0.renderBounds) }, canvas.drawing, point)
+        }
+
+        /// Takes away every stroke that the eraser touches on its way to the point.
+        private func erase(to point: CGPoint) {
+            guard let erasing, let canvas = layer.superview as? PKCanvasView else { return }
+            self.erasing?.last = point
+            let left = erasing.left.filter { !$0.stroke.isTouched(from: erasing.last, to: point, within: parent.tools.points / 2, in: $0.area) }
+            guard left.count < erasing.left.count else { return }
+            self.erasing?.left = left
+            canvas.drawing = PKDrawing(strokes: left.map(\.stroke))
+        }
+
+        /// All that one movement erased is one step to undo.
+        private func endErasing() {
+            guard let erasing, let canvas = layer.superview as? PKCanvasView else { return }
+            self.erasing = nil
+            guard erasing.left.count < erasing.before.strokes.count else { return }
+            parent.drawing = canvas.drawing
+            let before = erasing.before
+            canvas.undoManager?.registerUndo(withTarget: self) { coordinator in
+                MainActor.assumeIsolated { coordinator.change(before) }
+            }
+        }
+
+        private func eraseStrokes() {
+            if lasso.state == .began {
+                menu.dismissMenu()
+                beginErasing(at: lassoStart)
+            }
+            erase(to: lasso.location(in: layer))
+            if lasso.state != .began, lasso.state != .changed { endErasing() }
         }
 
         // MARK: Tapes
@@ -1024,8 +1086,29 @@ struct NoteCanvas: UIViewRepresentable {
             add(PKDrawing(strokes: shapes.map { $0.stroke(with: tool) }), [], to: canvas.drawing)
         }
 
+        /// The first line of a new structure, drawn right on the page.
+        private func drawStructure() {
+            if lasso.state == .began {
+                menu.dismissMenu()
+                lassoPoints = [lassoStart]
+            }
+            lassoPoints.append(lasso.location(in: layer))
+            let line = UIBezierPath()
+            line.move(to: lassoPoints[0])
+            lassoPoints.dropFirst().forEach { line.addLine(to: $0) }
+            showLine(line)
+            guard lasso.state != .began, lasso.state != .changed else { return }
+            let points = lassoPoints
+            lassoPoints = []
+            lassoLine.path = nil
+            if lasso.state == .ended { parent.onDraw(CGPoint(x: line.bounds.midX, y: line.bounds.midY), points) }
+        }
+
         @objc private func lassoMoved() {
             if isTaping { return placeTape() }
+            if isDrawingStructure { return drawStructure() }
+            // Also when the tool changed on the way.
+            if isErasingStrokes || erasing != nil { return eraseStrokes() }
             if !isLassoing, !isShaping, !isWriting { return selectText() }
             var point = lasso.location(in: layer)
             if isShaping {
@@ -1333,9 +1416,25 @@ struct NoteCanvas: UIViewRepresentable {
             if pan.state == .began { parent.selected = grabbed?.formula.id }
             guard let grabbed, let size = grabbed.formula.layout?.frame.size else { return }
             var formula = grabbed.formula
-            if grabbed.resizing {
+            turnedBy = nil
+            switch grabbed.handle {
+            case .resize:
                 formula.scaleText(by: max(1 + (distance.x + distance.y) / (size.width + size.height), 0.1))
-            } else {
+            case .turn:
+                guard let structure = formula.structure, let frame = formula.layout?.frame else { return }
+                let middle = CGPoint(x: frame.midX, y: frame.midY)
+                func direction(_ point: CGPoint) -> CGFloat { atan2(point.y - middle.y, point.x - middle.x) }
+                let slant = structure.bonds.first.map { bond in
+                    let (a, b) = (structure.atoms[bond.from], structure.atoms[bond.to])
+                    return atan2(b.y - a.y, b.x - a.x)
+                } ?? 0
+                let angle = remainder(levelTurn(direction(pan.location(in: layer)) - direction(grabbed.start), from: slant), 2 * .pi)
+                turnedBy = angle
+                let isDone = pan.state == .ended
+                // The library is only asked once, because it is slower than the finger.
+                let turned = isDone ? Chemistry.change(structure, "turn", 0, Double(angle) * 180 / .pi) : structure.turned(by: angle)
+                formula.turn(to: turned ?? structure, on: parent.pageSize)
+            case nil:
                 formula.moveText(by: CGSize(width: distance.x, height: distance.y), on: parent.pageSize)
             }
             switch pan.state {
@@ -1349,6 +1448,7 @@ struct NoteCanvas: UIViewRepresentable {
             default:
                 self.grabbed = nil
                 dragged = nil
+                turnedBy = nil
             }
             showTexts()
         }
@@ -1383,6 +1483,8 @@ struct NoteCanvas: UIViewRepresentable {
                 }
                 if formula.id == parent.selected {
                     outline.frame = SelectionOutline.frame(around: layout.frame)
+                    outline.canTurn = formula.structure != nil
+                    outline.angle = turnedBy
                     layer.addSubview(outline)
                 }
             }
@@ -1476,13 +1578,21 @@ final class TextLayer: UIView {
     }
 }
 
-/// The frame around the selected text, with a resize handle in its bottom right corner. Handwriting can be turned at the left one.
+/// The frame around the selected text, with a resize handle in its bottom right corner. Handwriting and structures can be turned at the left one.
 final class SelectionOutline: UIView {
     static func frame(around text: CGRect) -> CGRect { text.insetBy(dx: -8, dy: -8) }
 
     private let turnHandle = UIImageView(image: UIImage(
         systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)))
     var canTurn = false { didSet { turnHandle.isHidden = !canTurn } }
+    private let angleLabel = UILabel(frame: CGRect(x: -10, y: -30, width: 60, height: 24))
+    /// Shown above the frame while it is being turned.
+    var angle: CGFloat? {
+        didSet {
+            angleLabel.isHidden = angle == nil
+            angleLabel.text = angle.map { "\(Int(($0 * 180 / .pi).rounded()))°" }
+        }
+    }
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
@@ -1502,6 +1612,15 @@ final class SelectionOutline: UIView {
         turnHandle.autoresizingMask = [.flexibleRightMargin, .flexibleTopMargin]
         turnHandle.isHidden = true
         addSubview(turnHandle)
+        angleLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        angleLabel.textAlignment = .center
+        angleLabel.textColor = .white
+        angleLabel.backgroundColor = .systemBlue
+        angleLabel.layer.cornerRadius = 6
+        angleLabel.clipsToBounds = true
+        angleLabel.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleBottomMargin]
+        angleLabel.isHidden = true
+        addSubview(angleLabel)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }

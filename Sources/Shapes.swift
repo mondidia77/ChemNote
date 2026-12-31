@@ -426,6 +426,16 @@ extension PKStroke {
 
     fileprivate var places: [CGPoint] { path.map { $0.location.applying(transform) } }
 
+    /// Whether an eraser that moves straight from one point to another comes this near to the ink. `area` is where the ink is.
+    func isTouched(from start: CGPoint, to end: CGPoint, within radius: CGFloat, in area: CGRect) -> Bool {
+        guard area.insetBy(dx: -radius, dy: -radius).intersects(bounds([start, end]).insetBy(dx: -1, dy: -1)) else { return false }
+        // Without the parts that were erased.
+        let points = maskedPathRanges.flatMap { path.interpolatedPoints(in: $0, by: .distance(3)) }
+        return (points.isEmpty ? Array(path) : points).contains { point in
+            distance(point.location.applying(transform), from: start, to: end) <= radius + point.size.width / 2
+        }
+    }
+
     /// Lines of a shape stay as thin as they were, and handwriting is enlarged as a whole.
     func resized(by change: CGAffineTransform) -> PKStroke {
         guard isShape, mask == nil else { return PKDrawing(strokes: [self]).moved(by: change).strokes.first ?? self }

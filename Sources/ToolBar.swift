@@ -4,7 +4,7 @@ import PencilKit
 /// The chosen writing tool. Kept for the next note and the next launch.
 struct ToolSettings: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case read, pen, highlighter, eraser, lasso, shape, text, tape, select
+        case read, pen, highlighter, eraser, lasso, shape, structure, text, tape, select
 
         var name: String {
             switch self {
@@ -14,6 +14,7 @@ struct ToolSettings: Codable, Equatable {
             case .eraser: "지우개"
             case .lasso: "올가미"
             case .shape: "도형"
+            case .structure: "구조식 그리기"
             case .text: "텍스트"
             case .tape: "가림 테이프"
             case .select: "스캔 글자 선택"
@@ -28,6 +29,7 @@ struct ToolSettings: Codable, Equatable {
             case .eraser: "eraser"
             case .lasso: "lasso"
             case .shape: "square.on.circle"
+            case .structure: "hexagon"
             case .text: "character.cursor.ibeam"
             case .tape: "eye.slash"
             case .select: "text.viewfinder"
@@ -35,13 +37,14 @@ struct ToolSettings: Codable, Equatable {
         }
 
         /// Whether tapping the chosen tool again shows more to choose from.
-        var hasOptions: Bool { self == .pen || self == .highlighter || self == .lasso || self == .shape }
+        var hasOptions: Bool { [.pen, .highlighter, .eraser, .lasso, .shape].contains(self) }
     }
 
     static let pens: [(name: String, type: PKInk.InkType)] = [
         ("펜", .pen), ("볼펜", .monoline), ("만년필", .fountainPen), ("연필", .pencil)
     ]
     static let widthNames = ["가늘게", "보통", "굵게"]
+    static let eraserRange: ClosedRange<CGFloat> = 4...100
 
     var kind = Kind.pen
     var penType = PKInk.InkType.pen.rawValue
@@ -52,6 +55,9 @@ struct ToolSettings: Codable, Equatable {
     /// The three widths to choose from, as multiples of the ink's default width.
     var penWidths = [0.6, 1, 2.2]
     var highlighterWidths = [0.6, 1, 2.2]
+    var eraserWidth = 1
+    /// In points of the page.
+    var eraserWidths = [10.0, 24, 60]
     var erasesStrokes = true
     var lassoIsRectangle = false
     var shape = ShapeKind.hexagon
@@ -62,8 +68,14 @@ struct ToolSettings: Codable, Equatable {
         set { if kind == .highlighter { highlighterColor = newValue } else { penColor = newValue } }
     }
     var width: Int {
-        get { kind == .highlighter ? highlighterWidth : penWidth }
-        set { if kind == .highlighter { highlighterWidth = newValue } else { penWidth = newValue } }
+        get { kind == .eraser ? eraserWidth : kind == .highlighter ? highlighterWidth : penWidth }
+        set {
+            switch kind {
+            case .eraser: eraserWidth = newValue
+            case .highlighter: highlighterWidth = newValue
+            default: penWidth = newValue
+            }
+        }
     }
     var inkType: PKInk.InkType {
         kind == .highlighter ? .marker : PKInk.InkType(rawValue: penType) ?? .pen
@@ -72,12 +84,16 @@ struct ToolSettings: Codable, Equatable {
     var points: CGFloat {
         get { points(at: width) }
         set {
+            if kind == .eraser { return eraserWidths[width] = Double(newValue) }
             let factor = Double(newValue / inkType.defaultWidth)
             if kind == .highlighter { highlighterWidths[width] = factor } else { penWidths[width] = factor }
         }
     }
 
+    var widthRange: ClosedRange<CGFloat> { kind == .eraser ? Self.eraserRange : inkType.validWidthRange }
+
     func points(at index: Int) -> CGFloat {
+        if kind == .eraser { return CGFloat(eraserWidths[index]) }
         let factor = (kind == .highlighter ? highlighterWidths : penWidths)[index]
         let range = inkType.validWidthRange
         return min(max(inkType.defaultWidth * factor, range.lowerBound), range.upperBound)
@@ -92,9 +108,10 @@ struct ToolSettings: Codable, Equatable {
     var tool: PKTool {
         switch kind {
         case .pen, .highlighter: inkingTool
-        case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.bitmap, width: 24)
+        // As wide as its mark, however the Pencil is held. The canvas does not erase whole strokes, because it knows no width for that.
+        case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.fixedWidthBitmap, width: points)
         // The canvas does not draw with these.
-        case .read, .lasso, .shape, .text, .tape, .select: PKLassoTool()
+        case .read, .lasso, .shape, .structure, .text, .tape, .select: PKLassoTool()
         }
     }
 
@@ -176,6 +193,10 @@ struct ToolBar: View {
                     }
                     .pickerStyle(.segmented)
                     .fixedSize()
+                    separator
+                    widths
+                case .structure:
+                    hint("빈 곳을 누르거나 선을 그으면 구조식을 새로 그리고, 구조식을 누르면 편집합니다.")
                 case .lasso:
                     hint("감싸면 변환·캡처·복사 메뉴가 나오고, 빈 곳을 길게 누르면 붙여넣습니다. 올가미를 한 번 더 누르면 모양을 고릅니다.")
                 case .text:
@@ -299,10 +320,10 @@ struct ToolBar: View {
                 Text("\(settings.points, format: .number.precision(.fractionLength(1))) pt").monospacedDigit()
             }
             Capsule()
-                .fill(Color(hex: settings.color))
+                .fill(settings.kind == .eraser ? .gray : Color(hex: settings.color))
                 .frame(height: settings.points)
-                .frame(height: settings.inkType.validWidthRange.upperBound)
-            Slider(value: $settings.points, in: settings.inkType.validWidthRange) { Text("두께") }
+                .frame(height: settings.widthRange.upperBound)
+            Slider(value: $settings.points, in: settings.widthRange) { Text("두께") }
         }
         .padding(20)
         .frame(width: 320)
@@ -338,10 +359,15 @@ struct ToolBar: View {
                 // The options of the shapes are their kinds.
                 if !isOn { settings.width = index } else if settings.kind != .shape { showingOptions = true }
             } label: {
-                Capsule()
-                    .fill(Color(hex: settings.color))
-                    .stroke(.primary.opacity(0.3), lineWidth: 0.5)
-                    .frame(width: 24, height: min(max(settings.points(at: index), 1.5), 18))
+                if settings.kind == .eraser {
+                    let size = min(max(settings.points(at: index) / 3, 4), 24)
+                    Circle().stroke(lineWidth: 1.5).frame(width: size, height: size)
+                } else {
+                    Capsule()
+                        .fill(Color(hex: settings.color))
+                        .stroke(.primary.opacity(0.3), lineWidth: 0.5)
+                        .frame(width: 24, height: min(max(settings.points(at: index), 1.5), 18))
+                }
             }
         }
     }
