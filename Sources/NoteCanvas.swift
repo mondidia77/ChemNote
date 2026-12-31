@@ -1194,6 +1194,8 @@ struct NoteCanvas: UIViewRepresentable {
                 }
             }
             guard let data = UIPasteboard.general.data(forPasteboardType: Self.inkType), let ink = try? PKDrawing(data: data) else {
+                let seen = "string: \(UIPasteboard.general.string ?? "nil") types: \(UIPasteboard.general.types) data: \(UIPasteboard.general.data(forPasteboardType: Self.inkType)?.count ?? -1)"
+                parent.formulas.append(Formula(text: seen, ink: PKDrawing(), origin: CGPoint(x: 60, y: pastePoint.y + 40), fontSize: 16, wrapWidth: 700))
                 // From another app.
                 if let text = UIPasteboard.general.string, !text.allSatisfy(\.isWhitespace), let formula = typed(text, at: pastePoint) {
                     add(PKDrawing(), [formula], to: canvas.drawing)

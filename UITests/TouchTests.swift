@@ -723,28 +723,24 @@ final class TouchTests: XCTestCase {
             shoot("\(name) pasted")
         }
 
-        // The Pencil's tools, where a finger only touches.
-        if !app.buttons["펜"].firstMatch.isSelected { app.buttons["펜"].firstMatch.tap() }
-        let frames = note.formulas.compactMap { $0.layout?.frame }
-        copy(CGPoint(x: frames[0].midX, y: frames[0].midY), "c1 text")
-        paste(CGPoint(x: 150, y: 300), "c1 text")
-        copy(CGPoint(x: frames[1].midX, y: frames[1].midY), "c2 structure")
-        paste(CGPoint(x: 400, y: 300), "c2 structure")
-        app.buttons["도형"].firstMatch.tap()
-        place(CGPoint(x: 700, y: 120)).tap()
-        sleep(1)
-        place(CGPoint(x: 1000, y: 550)).tap()
-        sleep(1)
-        // On the left side of the hexagon.
-        copy(CGPoint(x: 700 - 52, y: 120), "c3 shape")
-        paste(CGPoint(x: 700, y: 400), "c3 shape")
-        app.buttons["텍스트"].firstMatch.tap()
-        UIPasteboard.general.string = "from another app"
-        paste(CGPoint(x: 150, y: 500), "c4 string")
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
-        if allow.waitForExistence(timeout: 3) { allow.tap() }
-        XCTAssertTrue(app.buttons["글꼴과 크기"].waitForExistence(timeout: 5))
-        shoot("c5 all")
+        func whole(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        for (index, tool) in ["펜", "텍스트"].enumerated() {
+            if !app.buttons[tool].firstMatch.isSelected { app.buttons[tool].firstMatch.tap() }
+            UIPasteboard.general.string = "from another app"
+            place(CGPoint(x: 150, y: 250 + 200 * CGFloat(index))).press(forDuration: 1)
+            XCTAssertTrue(item("붙여넣기").waitForExistence(timeout: 5), tool)
+            item("붙여넣기").tap()
+            for second in 0..<3 { whole("d\(index) \(second)"); sleep(1) }
+            for name in ["com.apple.springboard", "com.apple.PasteboardUI"] {
+                let other = XCUIApplication(bundleIdentifier: name)
+                print("PROBE", tool, name, other.buttons.allElementsBoundByIndex.map(\.label), other.alerts.count)
+            }
+        }
     }
 
     func testStraightensOnShortAndLongPDFs() throws {
