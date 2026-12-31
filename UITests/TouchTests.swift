@@ -772,7 +772,9 @@ final class TouchTests: XCTestCase {
         }
 
         // Turned on the page with the handle at the bottom left, by an angle of the user's choice.
-        app.buttons["펜"].firstMatch.tap()
+        // Another touch of the chosen pen would open its options.
+        let pen = app.buttons["펜"].firstMatch
+        if !pen.isSelected { pen.tap() }
         let frame = try XCTUnwrap(formula.layout?.frame)
         place(frame.midX, frame.midY).tap()
         XCTAssertTrue(app.descendants(matching: .any)["편집"].firstMatch.waitForExistence(timeout: 5))

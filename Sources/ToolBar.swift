@@ -44,7 +44,8 @@ struct ToolSettings: Codable, Equatable {
         ("펜", .pen), ("볼펜", .monoline), ("만년필", .fountainPen), ("연필", .pencil)
     ]
     static let widthNames = ["가늘게", "보통", "굵게"]
-    static let eraserRange: ClosedRange<CGFloat> = 4...100
+    /// PencilKit makes every eraser between 16.4 and 80.4 points wide.
+    static let eraserRange: ClosedRange<CGFloat> = 17...80
 
     var kind = Kind.pen
     var penType = PKInk.InkType.pen.rawValue
@@ -57,7 +58,7 @@ struct ToolSettings: Codable, Equatable {
     var highlighterWidths = [0.6, 1, 2.2]
     var eraserWidth = 1
     /// In points of the page.
-    var eraserWidths = [10.0, 24, 60]
+    var eraserWidths = [17.0, 24, 60]
     var erasesStrokes = true
     var lassoIsRectangle = false
     var shape = ShapeKind.hexagon
