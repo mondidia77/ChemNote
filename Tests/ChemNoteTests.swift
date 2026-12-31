@@ -40,6 +40,24 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertGreaterThan(dark(300), 500)
     }
 
+    func testProbeGestures() throws {
+        let store = NoteStore()
+        let id = store.add()
+        let note = try XCTUnwrap(store.notes.first { $0.id == id })
+        defer { store.delete(note) }
+        let (window, canvas, _, _) = try openEditor(with: .pen, store: store, note: note)
+        defer { window.isHidden = true }
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        func dump(_ view: UIView, _ depth: Int) {
+            for gesture in view.gestureRecognizers ?? [] {
+                print("PROBE", depth, type(of: view), "|", type(of: gesture), gesture.name ?? "", "| super", String(describing: type(of: gesture).superclass()), gesture.isEnabled)
+            }
+            for interaction in view.interactions { print("PROBE", depth, type(of: view), "interaction", type(of: interaction)) }
+            view.subviews.forEach { dump($0, depth + 1) }
+        }
+        dump(canvas, 0)
+    }
+
     func testReadsTheAnswerOfEveryProvider() throws {
         let claude = #"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}"#
         let gemini = #"{"status":"completed","steps":[{"type":"thought","signature":"x"},{"type":"model_output","content":[{"type":"text","text":"{\"lines\":[\"H₂SO₄\"]}"}]}]}"#
