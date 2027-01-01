@@ -1553,7 +1553,8 @@ final class TouchTests: XCTestCase {
         app.buttons["올가미"].firstMatch.tap()
         point(790, 440).doubleTap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        app.typeText("note")
+        // The page does not tell which text has the keyboard, so its keys are pressed.
+        for key in ["n", "o", "t", "e"] { app.keyboards.firstMatch.keys[key].firstMatch.tap() }
         shoot("n8 typed")
         point(200, 200).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
@@ -1595,7 +1596,8 @@ final class TouchTests: XCTestCase {
             Formula(text: "level", ink: PKDrawing(), origin: CGPoint(x: 60, y: 80), fontSize: 24)
         ]))
         app.buttons["그래프 그리기"].firstMatch.tap()
-        let field = app.descendants(matching: .any)["함수식"].firstMatch
+        // By its identifier only, because its heading has the same words.
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == '함수식'")).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         let insert = app.buttons["넣기"].firstMatch
         XCTAssertFalse(insert.isEnabled)
@@ -1628,7 +1630,7 @@ final class TouchTests: XCTestCase {
         let (app, _, shoot) = try open(Note(title: "Photo"))
         app.buttons["사진 넣기"].firstMatch.tap()
         // The system's picker, whose pictures are called by their kind and date.
-        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH[c] 'photo' OR label BEGINSWITH '사진'")).firstMatch
+        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo,' OR label BEGINSWITH '사진,'")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
         shoot("p1 picker")
         photo.tap()
@@ -1645,7 +1647,8 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(pages.firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(pages.count, 1)
         app.buttons["나란히 보기"].firstMatch.tap()
-        app.buttons["First"].firstMatch.tap()
+        // Not its tab, which has the same name.
+        app.buttons.matching(NSPredicate(format: "label == 'First' AND identifier != 'tab'")).firstMatch.tap()
         XCTAssertTrue(app.buttons["나란히 보기 끝내기"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(pages.count, 2)
         let pens = app.buttons.matching(NSPredicate(format: "label == '펜'"))

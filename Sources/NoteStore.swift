@@ -515,7 +515,10 @@ final class NoteStore {
 
     init() {
         #if DEBUG
-        // Lets the UI test start with a prepared note.
+        // Lets the UI test start with a prepared note, and without the tools that the test before it chose.
+        if !Set(ProcessInfo.processInfo.environment.keys).isDisjoint(with: ["NOTE_JSON", "NOTE_PDF"]) {
+            UserDefaults.standard.removeObject(forKey: "tools")
+        }
         if let json = ProcessInfo.processInfo.environment["NOTE_JSON"],
            let note = try? JSONDecoder().decode(Note.self, from: Data(json.utf8)) {
             notes = [note]
