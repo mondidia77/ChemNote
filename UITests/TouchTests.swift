@@ -348,6 +348,10 @@ final class TouchTests: XCTestCase {
             app.buttons[choice].firstMatch.tap()
             XCTAssertTrue(app.buttons[choice].firstMatch.waitForNonExistence(timeout: 5), choice)
         }
+        // The tool bar behind this screen has an eraser too.
+        func tapEraser() {
+            app.buttons.matching(NSPredicate(format: "label == '지우개'")).allElementsBoundByIndex.first { $0.isHittable }?.tap()
+        }
         app.buttons["그리기"].firstMatch.tap()
         choose("전하 +1", for: "원자 2, N")
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
@@ -359,12 +363,12 @@ final class TouchTests: XCTestCase {
         choose("NO₂", for: "원자 12, C")
         XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForExistence(timeout: 5))
         shoot("s3 group")
-        app.buttons["지우개"].firstMatch.tap()
+        tapEraser()
         atom("원자 14, O").tap()
         XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForNonExistence(timeout: 5))
         app.buttons["되돌리기"].firstMatch.tap()
         XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["지우개"].firstMatch.tap()
+        tapEraser()
         let single = app.buttons["결합 1, 1중"].firstMatch
         XCTAssertTrue(single.exists)
         atom("결합 1, 1중").tap()
@@ -377,7 +381,7 @@ final class TouchTests: XCTestCase {
         app.buttons["되돌리기"].firstMatch.tap()
         XCTAssertTrue(app.buttons["고리 1, 6각형"].firstMatch.waitForExistence(timeout: 5))
         // Wiped over with the eraser, all of it goes at once.
-        app.buttons["지우개"].firstMatch.tap()
+        tapEraser()
         let oxygen = atom("원자 14, O")
         oxygen.withOffset(CGVector(dx: -30, dy: 0)).press(forDuration: 0.05, thenDragTo: oxygen.withOffset(CGVector(dx: 30, dy: 0)))
         XCTAssertTrue(app.buttons["원자 14, O"].firstMatch.waitForNonExistence(timeout: 5))
