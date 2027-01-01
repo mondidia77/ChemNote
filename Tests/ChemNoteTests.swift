@@ -779,6 +779,8 @@ final class ChemNoteTests: XCTestCase {
 
     func testKeepsToolSettingsOfOlderVersions() throws {
         let old = #"{"kind":"pen","penType":"com.apple.ink.pencil","penColor":255,"penWidth":2,"highlighterColor":1,"highlighterWidth":0,"erasesStrokes":false}"#
+        let highlighter = try XCTUnwrap(ToolSettings.decode(Data(#"{"kind":"highlighter"}"#.utf8)))
+        XCTAssertEqual(highlighter.pen, .marker)
         let settings = try XCTUnwrap(ToolSettings.decode(Data(old.utf8)))
         XCTAssertEqual(settings.penColor, 255)
         XCTAssertEqual(settings.penWidths, ToolSettings().penWidths)

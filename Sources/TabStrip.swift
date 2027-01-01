@@ -66,8 +66,8 @@ struct TabStrip: View {
 
     var body: some View {
         GeometryReader { area in
-            let width = min(max((area.size.width - 58) / CGFloat(max(tabs.count, 1)), 150), 470)
-            HStack(spacing: 0) {
+            let width = min(max((area.size.width - 58) / CGFloat(max(tabs.count, 1)) - 4, 150), 470)
+            HStack(spacing: 4) {
                 Button(action: onHome) {
                     Label("노트 목록", systemImage: "house")
                         .labelStyle(.iconOnly)
@@ -78,7 +78,7 @@ struct TabStrip: View {
                 .accessibilityAddTraits(open == nil ? .isSelected : [])
                 ScrollViewReader { scroll in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) {
+                        HStack(spacing: 4) {
                             ForEach(tabs) { tab($0).frame(width: width) }
                         }
                     }
@@ -96,7 +96,7 @@ struct TabStrip: View {
         return HStack(spacing: 0) {
             Button { if isOpen { onRename(note) } else { onOpen(note.id) } } label: {
                 HStack(spacing: 6) {
-                    Text(note.title.isEmpty ? "제목 없음" : note.title).lineLimit(1)
+                    Text(note.title.isEmpty ? "제목 없음" : note.title).fontWeight(isOpen ? .semibold : .regular).lineLimit(1)
                     if isOpen { Image(systemName: "chevron.down").font(.caption2) }
                     Spacer(minLength: 0)
                 }
@@ -115,8 +115,15 @@ struct TabStrip: View {
                     .contentShape(Rectangle())
             }
         }
-        .opacity(isOpen ? 1 : 0.75)
-        .background(isOpen ? Color.glass : .clear, in: shape)
+        .foregroundStyle(.white.opacity(isOpen ? 1 : 0.7))
+        // The chosen tab is open to the tools below it, the others are dark cards with an edge.
+        .background(isOpen ? Color.glass : .black.opacity(0.35), in: shape)
+        .overlay {
+            if !isOpen { shape.strokeBorder(.white.opacity(0.22), lineWidth: 1) }
+        }
+        .overlay(alignment: .top) {
+            if isOpen { Capsule().fill(Color.starlight).frame(height: 3).padding(.horizontal, 12) }
+        }
     }
 }
 

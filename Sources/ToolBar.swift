@@ -21,11 +21,10 @@ struct ToolSettings: Codable, Equatable {
             }
         }
 
-        /// Nil for the tools drawn by `PenIcon`.
-        var icon: String? {
+        var icon: String {
             switch self {
             case .read: "book"
-            case .pen, .highlighter: nil
+            case .pen, .highlighter: "pencil.tip"
             case .eraser: "eraser"
             case .lasso: "lasso"
             case .shape: "square.on.circle"
@@ -37,20 +36,26 @@ struct ToolSettings: Codable, Equatable {
         }
 
         /// Whether tapping the chosen tool again shows more to choose from.
-        var hasOptions: Bool { [.pen, .highlighter, .eraser, .lasso, .shape].contains(self) }
+        var hasOptions: Bool { [.eraser, .lasso, .shape].contains(self) }
     }
 
     static let pens: [(name: String, type: PKInk.InkType)] = [
-        ("펜", .pen), ("볼펜", .monoline), ("만년필", .fountainPen), ("연필", .pencil)
+        ("펜", .pen), ("볼펜", .monoline), ("만년필", .fountainPen), ("연필", .pencil), ("형광펜", .marker)
     ]
     static let widthNames = ["가늘게", "보통", "굵게"]
     /// PencilKit makes every eraser between 16.4 and 80.4 points wide.
     static let eraserRange: ClosedRange<CGFloat> = 17...80
 
-    var kind = Kind.pen
+    var kind = Kind.pen {
+        didSet {
+            if kind == .pen { usesHighlighter = false } else if kind == .highlighter { usesHighlighter = true }
+        }
+    }
     var penType = PKInk.InkType.pen.rawValue
     var penColor = 0x000000
     var penWidth = 1
+    /// Whether the pen was last used as a highlighter.
+    var usesHighlighter = false
     var highlighterColor = 0xFFD60A
     var highlighterWidth = 1
     /// The colors to choose from with one tap.
@@ -65,6 +70,15 @@ struct ToolSettings: Codable, Equatable {
     var erasesStrokes = true
     var lassoIsRectangle = false
     var shape = ShapeKind.hexagon
+
+    /// The chosen one of `pens`. Choosing one also makes it the current tool.
+    var pen: PKInk.InkType {
+        get { usesHighlighter ? .marker : PKInk.InkType(rawValue: penType) ?? .pen }
+        set {
+            if newValue != .marker { penType = newValue.rawValue }
+            kind = newValue == .marker ? .highlighter : .pen
+        }
+    }
 
     /// Color and width of the current tool. Only used for the pen and the highlighter.
     var color: Int {
@@ -143,7 +157,9 @@ struct ToolSettings: Codable, Equatable {
               let defaults = try? JSONEncoder().encode(ToolSettings()),
               let all = try? JSONSerialization.jsonObject(with: defaults) as? [String: Any],
               let merged = try? JSONSerialization.data(withJSONObject: all.merging(saved) { $1 }) else { return nil }
-        return try? JSONDecoder().decode(ToolSettings.self, from: merged)
+        var settings = try? JSONDecoder().decode(ToolSettings.self, from: merged)
+        if settings?.kind == .highlighter { settings?.usesHighlighter = true }
+        return settings
     }
 
     func save() {
@@ -170,7 +186,7 @@ extension Color {
 struct BarButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.title3)
+            .font(.toolIcon)
             .foregroundStyle(.white)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
@@ -179,6 +195,11 @@ struct BarButtonStyle: ButtonStyle {
 }
 
 let toolBarHeight: CGFloat = 50
+
+extension Font {
+    /// The lines of `PenIcon` are as thick as those of a symbol in this size.
+    static let toolIcon = Font.system(size: 19)
+}
 
 /// The tools, and below them undo and the options of the current tool.
 struct ToolBar<Leading: View, Trailing: View>: View {
@@ -190,6 +211,8 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     @ViewBuilder let trailing: Trailing
     @State private var showingOptions = false
     @State private var showingColor = false
+    /// Lets the glass slide to the next chosen tool.
+    @Namespace private var glass
 
     var body: some View {
         VStack(spacing: 0) {
@@ -207,7 +230,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                 Spacer(minLength: 0)
                 if settings.kind != .text {
                     HStack(spacing: 4) {
-                        if isWriting { writingTools }
+                        if isWriting { penMenu }
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 4) { choices }
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -230,8 +253,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         }
     }
 
-    /// The pen stands for everything that is chosen beside it below the bar.
-    private var isWriting: Bool { [.pen, .highlighter, .tape].contains(settings.kind) }
+    private var isWriting: Bool { settings.kind == .pen || settings.kind == .highlighter }
 
     private var bar: some View {
         HStack(spacing: 4) {
@@ -241,13 +263,15 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                 if isPDF { toolButton(.select) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 8) {
-                toolButton(.lasso)
-                Rectangle().fill(.white.opacity(0.25)).frame(width: 1, height: 24)
-                button("펜", isOn: isWriting, isInBar: true) { choosePen() } label: {
-                    penIcon(settings.kind == .highlighter ? .highlighter : .pen)
+            HStack(spacing: 4) {
+                button("펜", isOn: isWriting, group: "tool") { choosePen() } label: {
+                    VStack(spacing: 2) {
+                        PenIcon(type: settings.pen, color: inkColor)
+                        // Shows what the pen writes in.
+                        Capsule().fill(inkColor).stroke(.white.opacity(0.6), lineWidth: 0.5).frame(width: 18, height: 4)
+                    }
                 }
-                ForEach([ToolSettings.Kind.eraser, .text, .shape, .structure], id: \.self) { toolButton($0) }
+                ForEach([ToolSettings.Kind.eraser, .lasso, .text, .shape, .structure, .tape], id: \.self) { toolButton($0) }
             }
             HStack(spacing: 4) { trailing }
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -255,25 +279,32 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         .buttonStyle(BarButtonStyle())
         .padding(.horizontal, 8)
         .frame(height: toolBarHeight)
+        .animation(.smooth(duration: 0.25), value: settings.kind)
     }
 
-    /// Stay in place while the choices beside them scroll.
-    @ViewBuilder private var writingTools: some View {
-        let isPen = settings.kind == .pen
-        button("펜 종류", isOn: isPen) { choosePen() } label: {
-            HStack(spacing: 2) {
-                penIcon(.pen)
-                if isPen { Image(systemName: "chevron.down").font(.caption2) }
+    private var inkColor: Color {
+        Color(hex: settings.usesHighlighter ? settings.highlighterColor : settings.penColor)
+    }
+
+    /// Stays in place while the choices beside it scroll.
+    @ViewBuilder private var penMenu: some View {
+        button("펜 종류", isOn: false) { showingOptions = true } label: {
+            HStack(spacing: 6) {
+                PenIcon(type: settings.pen, color: inkColor)
+                Text(ToolSettings.pens.first { $0.type == settings.pen }?.name ?? "").font(.subheadline)
+                Image(systemName: "chevron.down").font(.caption2)
             }
+            .padding(.horizontal, 8)
+            .fixedSize()
         }
-        .popover(isPresented: optionsShown(for: .pen)) { lightPopover { options } }
-        toolButton(.highlighter, isInBar: false)
-        toolButton(.tape, isInBar: false)
+        .popover(isPresented: Binding(get: { showingOptions && isWriting }, set: { showingOptions = $0 })) {
+            lightPopover { options }
+        }
         separator
     }
 
     private func choosePen() {
-        if settings.kind == .pen { showingOptions = true } else { settings.kind = .pen }
+        if isWriting { showingOptions = true } else { settings.pen = settings.pen }
     }
 
     @ViewBuilder private var choices: some View {
@@ -326,27 +357,15 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         Divider().frame(height: 24).padding(.horizontal, 6)
     }
 
-    @ViewBuilder private func penIcon(_ kind: ToolSettings.Kind) -> some View {
-        if kind == .highlighter {
-            PenIcon(type: .marker, color: Color(hex: settings.highlighterColor))
-        } else {
-            PenIcon(type: PKInk.InkType(rawValue: settings.penType) ?? .pen, color: Color(hex: settings.penColor))
-        }
-    }
-
-    private func toolButton(_ kind: ToolSettings.Kind, isInBar: Bool = true) -> some View {
+    private func toolButton(_ kind: ToolSettings.Kind) -> some View {
         let isOn = settings.kind == kind
-        return button(kind.name, isOn: isOn, isInBar: isInBar) {
+        return button(kind.name, isOn: isOn, group: "tool") {
             if isOn, kind.hasOptions { showingOptions = true } else { settings.kind = kind }
         } label: {
-            if let icon = kind.icon {
-                Image(systemName: kind == .lasso && settings.lassoIsRectangle ? "rectangle.dashed" : icon).font(.title3)
-            } else {
-                penIcon(kind)
-            }
+            Image(systemName: kind == .lasso && settings.lassoIsRectangle ? "rectangle.dashed" : kind.icon)
         }
         .accessibilityHint(isOn && kind.hasOptions ? "한 번 더 누르면 종류를 고릅니다" : "")
-        .popover(isPresented: optionsShown(for: kind)) {
+        .popover(isPresented: Binding(get: { showingOptions && isOn }, set: { showingOptions = $0 })) {
             lightPopover {
                 switch kind {
                 case .lasso: lassoOptions
@@ -355,10 +374,6 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                 }
             }
         }
-    }
-
-    private func optionsShown(for kind: ToolSettings.Kind) -> Binding<Bool> {
-        Binding(get: { showingOptions && settings.kind == kind }, set: { showingOptions = $0 })
     }
 
     /// Light again, also when it belongs to the dark options.
@@ -408,19 +423,19 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         .padding(16)
     }
 
-    /// Kind of pen and width, shown when the chosen pen or highlighter is tapped again.
+    /// Kind of pen and width, shown when the chosen pen is tapped again.
     private var options: some View {
         VStack(spacing: 16) {
-            if settings.kind == .pen {
-                HStack(spacing: 8) {
+            if isWriting {
+                HStack(spacing: 6) {
                     ForEach(ToolSettings.pens, id: \.type.rawValue) { pen in
-                        let isOn = settings.penType == pen.type.rawValue
-                        Button { settings.penType = pen.type.rawValue } label: {
+                        let isOn = settings.pen == pen.type
+                        Button { settings.pen = pen.type } label: {
                             VStack(spacing: 6) {
-                                PenIcon(type: pen.type, color: Color(hex: settings.penColor))
+                                PenIcon(type: pen.type, color: Color(hex: pen.type == .marker ? settings.highlighterColor : settings.penColor))
                                 Text(pen.name).font(.footnote)
                             }
-                            .frame(width: 64, height: 72)
+                            .frame(width: 60, height: 64)
                             .background(isOn ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 10))
                             .contentShape(Rectangle())
                         }
@@ -441,7 +456,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
             Slider(value: $settings.points, in: settings.widthRange) { Text("두께") }
         }
         .padding(20)
-        .frame(width: 320)
+        .frame(width: 364)
     }
 
     @ViewBuilder private var colors: some View {
@@ -496,7 +511,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     private var widths: some View {
         ForEach(ToolSettings.widthNames.indices, id: \.self) { index in
             let isOn = settings.width == index
-            button(ToolSettings.widthNames[index], isOn: isOn) {
+            button(ToolSettings.widthNames[index], isOn: isOn, group: "width") {
                 // The options of the shapes are their kinds.
                 if !isOn { settings.width = index } else if settings.kind != .shape { showingOptions = true }
             } label: {
@@ -513,20 +528,26 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     }
 
     private func iconButton(_ name: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        button(name, isOn: false, action: action) { Image(systemName: icon).font(.title3) }
+        button(name, isOn: false, action: action) { Image(systemName: icon) }
     }
 
-    /// In the bar the chosen tool is light, in the options below it a little lighter than its dark surroundings.
+    /// The chosen one of a group lies under glass.
     private func button(
-        _ name: String, isOn: Bool, isInBar: Bool = false, action: @escaping () -> Void, @ViewBuilder label: () -> some View
+        _ name: String, isOn: Bool, group: String = "", action: @escaping () -> Void, @ViewBuilder label: () -> some View
     ) -> some View {
         Button(action: action) {
             label()
-                .foregroundStyle(isInBar && isOn ? Color.night : .white)
-                // The outline of the pens is then visible too.
-                .environment(\.colorScheme, isInBar && isOn ? .light : .dark)
+                .font(.toolIcon)
+                .foregroundStyle(.white)
                 .frame(minWidth: 44, minHeight: 40)
-                .background(isOn ? (isInBar ? Color.starlight : .white.opacity(0.22)) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .background {
+                    if isOn {
+                        Color.clear
+                            .glassEffect(.regular.tint(.white.opacity(0.2)), in: Capsule())
+                            .matchedGeometryEffect(id: group, in: glass)
+                    }
+                }
+                .environment(\.colorScheme, .dark)
                 .frame(height: 44)
                 .contentShape(Rectangle())
         }
@@ -542,55 +563,51 @@ private struct OptionsBox: ViewModifier {
         content
             .padding(.horizontal, 6)
             .frame(height: 46)
-            .background(Color.night, in: RoundedRectangle(cornerRadius: 16))
+            .background(Color.night, in: Capsule())
             .environment(\.colorScheme, .dark)
             .tint(.starlight)
     }
 }
 
-/// A pen, tip up, in the color it writes in.
+/// A pen drawn in lines like the symbols beside it. Only its tip has the color it writes in.
 struct PenIcon: View {
     let type: PKInk.InkType
     let color: Color
 
     var body: some View {
-        Canvas { context, size in
+        Canvas { context, _ in
             var canvas = context
-            canvas.scaleBy(x: size.width / 24, y: size.height / 36)
-            func draw(_ path: Path, _ fill: Color) {
-                canvas.fill(path, with: .color(fill))
-                canvas.stroke(path, with: .color(Color(.label)), lineWidth: 1.2)
-            }
-            func shape(_ points: (Double, Double)...) -> Path {
-                Path {
+            // Drawn with the tip up, and turned like the pens of the system's symbols.
+            canvas.translateBy(x: 12, y: 12)
+            canvas.rotate(by: .degrees(225))
+            canvas.translateBy(x: -12, y: -12)
+            func draw(_ points: (Double, Double)..., fill: Color = .clear) {
+                let path = Path {
                     $0.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
                     $0.closeSubpath()
                 }
+                canvas.fill(path, with: .color(fill))
+                canvas.stroke(path, with: .color(.primary), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             }
-            let paper = Color(.systemBackground)
+            let edge = type == .marker ? 7.0 : 8.5
+            draw((edge, 10), (24 - edge, 10), (24 - edge, 23), (edge, 23))
             switch type {
             case .marker:
-                draw(shape((8, 6), (16, 1), (16, 9), (8, 9)), color)
-                draw(shape((3, 16), (7, 9), (17, 9), (21, 16)), paper)
+                draw((7, 10), (9, 6), (15, 6), (17, 10))
+                draw((9, 6), (9, 3.5), (15, 0.5), (15, 6), fill: color)
             case .monoline:
-                draw(shape((10.8, 1), (13.2, 1), (13.2, 7), (10.8, 7)), color)
-                draw(shape((6, 16), (9.5, 6), (14.5, 6), (18, 16)), paper)
+                draw((8.5, 10), (10.7, 5), (13.3, 5), (15.5, 10))
+                draw((10.7, 5), (10.7, 1), (13.3, 1), (13.3, 5), fill: color)
             case .fountainPen:
-                draw(shape((12, 1), (17.5, 11), (15.5, 16), (8.5, 16), (6.5, 11)), color)
-                canvas.stroke(Path { $0.addLines([CGPoint(x: 12, y: 3), CGPoint(x: 12, y: 11)]) }, with: .color(.white), lineWidth: 1)
-                canvas.fill(Path(ellipseIn: CGRect(x: 10.7, y: 10, width: 2.6, height: 2.6)), with: .color(.white))
+                draw((9.5, 10), (7.5, 6), (12, 0), (16.5, 6), (14.5, 10), fill: color)
+                draw((12, 2), (12, 6))
             case .pencil:
-                draw(shape((6, 16), (12, 1), (18, 16)), Color(hex: 0xF0CFA0))
-                draw(shape((9.6, 7), (12, 1), (14.4, 7)), color)
+                draw((8.5, 10), (12, 1), (15.5, 10))
+                draw((10.3, 5.4), (12, 1), (13.7, 5.4), fill: color)
             default:
-                draw(shape((6, 16), (10.5, 2), (13.5, 2), (18, 16)), color)
+                draw((8.5, 10), (10.2, 2), (13.8, 2), (15.5, 10), fill: color)
             }
-            let edge: Double = type == .marker ? 3 : 6
-            // Runs past the bottom, where the icon is cut off.
-            draw(Path(CGRect(x: edge, y: 16, width: 24 - edge * 2, height: 24)), color)
-            draw(Path(CGRect(x: edge, y: 16, width: 24 - edge * 2, height: 4)), paper)
         }
-        .frame(width: 24, height: 36)
-        .clipped()
+        .frame(width: 24, height: 24)
     }
 }

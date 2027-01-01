@@ -45,7 +45,7 @@ struct NoteEditor: View {
         if note.wrappedValue.pdfSize != nil {
             tools.kind = .read
         } else if [.read, .select].contains(tools.kind) {
-            tools.kind = .pen
+            tools.pen = tools.pen
         }
         if let kind = ref.kind { tools.kind = kind }
         _tools = State(initialValue: tools)
@@ -63,7 +63,7 @@ struct NoteEditor: View {
                 PDFReader(
                     note: note, marks: found, currentMark: currentFound, ref: ref, flips: flipsPages,
                     onAddPage: addOuterPage, onPage: { page = ($0, $1) }, onTape: toggle,
-                    onPencil: { tools.kind = .pen })
+                    onPencil: { tools.pen = tools.pen })
                 .id(flipsPages)
             }
             if let page = shownPage {
