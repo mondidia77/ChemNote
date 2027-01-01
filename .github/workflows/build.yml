@@ -10,15 +10,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        machine: [1, 2]
+        variant: [swipe, none]
     steps:
       - uses: actions/checkout@v7
       - name: Generate the Xcode project
         run: |
           brew install xcodegen
+          sed -i '' 's/VARIANT/${{ matrix.variant }}/g' UITests/TouchTests.swift
           xcodegen
       - name: Test on an iPad simulator
         run: |
           device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPad"))] | last | .udid')
           xcrun simctl bootstatus "$device" -b
-          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -only-testing:ChemNoteUITests/TouchTests/testProbeOrder
+          xcodebuild test -project ChemNote.xcodeproj -scheme ChemNote -destination "id=$device" -derivedDataPath build -test-iterations 5 -only-testing:ChemNoteUITests/TouchTests/testPaperAndPages

@@ -509,6 +509,7 @@ final class TouchTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note(title: "Old")), as: UTF8.self)
+        app.launchArguments = ["-variant", "VARIANT"]
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         func shoot(_ name: String) {
@@ -554,10 +555,21 @@ final class TouchTests: XCTestCase {
         let third = app.buttons["3페이지"].firstMatch
         XCTAssertTrue(third.waitForExistence(timeout: 5))
         shoot("o1 pages")
+        func values() -> String { (1...3).map { "\(app.buttons["\($0)페이지"].firstMatch.value ?? "nil")" }.joined(separator: ",") }
+        let before = values()
         third.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
             forDuration: 1, thenDragTo: app.buttons["1페이지"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)),
             withVelocity: .slow, thenHoldForDuration: 0.5)
         shoot("o2 arranged")
+        for _ in 1...4 {
+            print("PROBE VARIANT \(before) -> \(values())")
+            app.buttons["3페이지"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 1, thenDragTo: app.buttons["1페이지"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)),
+                withVelocity: .slow, thenHoldForDuration: 0.5)
+            sleep(1)
+        }
+        print("PROBE VARIANT end \(values())")
+        return
         app.buttons["2페이지"].firstMatch.tap()
         shoot("o3 opened the second page")
         app.buttons["페이지"].firstMatch.tap()
