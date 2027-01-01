@@ -11,7 +11,7 @@ final class CanvasRef {
     private(set) var place: (corner: CGPoint, zoom: CGFloat)?
     var kind: ToolSettings.Kind?
 
-    func rememberPlace() {
+    @MainActor func rememberPlace() {
         reader?.moveCanvas()
         if let view, view.bounds.width > 0 { place = (view.corner, view.zoomScale) }
     }
