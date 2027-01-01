@@ -1366,4 +1366,32 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(tape.frame.minX, tapeX, accuracy: 1)
         XCTAssertLessThan(black.frame.minX, blackX - 40)
     }
+
+    func testProbeOrder() throws {
+        let note = Note(title: "Order", pageCount: 3, paper: .lined)
+        for round in 1...6 {
+            for variant in ["swipe", "none", "delete"] {
+                let app = XCUIApplication()
+                app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+                app.launchArguments = ["-variant", variant]
+                XCUIDevice.shared.orientation = .landscapeLeft
+                app.launch()
+                app.buttons["note"].firstMatch.tap()
+                app.buttons["페이지 목차"].firstMatch.tap()
+                let third = app.buttons["3페이지"].firstMatch
+                _ = third.waitForExistence(timeout: 10)
+                var results: [String] = []
+                for place in [0.0, 0.25, 0.25] {
+                    let before = third.value as? String ?? "?"
+                    third.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                        forDuration: 1, thenDragTo: app.buttons["1페이지"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: place)),
+                        withVelocity: .slow, thenHoldForDuration: 0.5)
+                    sleep(1)
+                    let now = app.buttons["1페이지"].firstMatch.value as? String ?? "?"
+                    results.append("\(place):\(now == before ? "moved" : "FAILED")")
+                }
+                print("PROBE \(round) \(variant) \(results.joined(separator: " "))")
+            }
+        }
+    }
 }

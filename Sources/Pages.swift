@@ -186,6 +186,7 @@ struct PagesView: View {
         onArrange(moved)
     }
 
+    private var variant: String { UserDefaults.standard.string(forKey: "variant") ?? "" }
     private func delete(_ page: Int) { withAnimation { order.removeAll { $0 == page } } }
 
     var body: some View {
@@ -204,17 +205,18 @@ struct PagesView: View {
                                 Text("\(position + 1)페이지").foregroundStyle(.black)
                             }
                         }
-                        .swipeActions(allowsFullSwipe: false) {
-                            // A note keeps at least one page.
+                        .accessibilityValue("\(page)")
+                        .modifier(Probe(on: variant == "swipe") {
                             if order.count > 1 {
                                 Button("삭제", systemImage: "trash") {
                                     if note.isEmpty(page: page) { delete(page) } else { deleting = page }
                                 }
                                 .tint(.red)
                             }
-                        }
+                        })
                     }
                     .onMove { order.move(fromOffsets: $0, toOffset: $1) }
+                    .onDelete(perform: variant == "delete" ? { _ in } : nil)
                 } footer: {
                     Text("누르면 그 페이지로 이동하고, 길게 눌러 끌면 순서가 바뀝니다. 왼쪽으로 밀면 지울 수 있습니다.")
                 }
@@ -232,5 +234,13 @@ struct PagesView: View {
             // The app may be closed from there.
             .onChange(of: scenePhase) { if scenePhase != .active { arrange() } }
         }
+    }
+}
+
+struct Probe<Actions: View>: ViewModifier {
+    let on: Bool
+    @ViewBuilder let actions: () -> Actions
+    func body(content: Content) -> some View {
+        if on { content.swipeActions(allowsFullSwipe: false) { actions() } } else { content }
     }
 }
