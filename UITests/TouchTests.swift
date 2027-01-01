@@ -662,9 +662,10 @@ final class TouchTests: XCTestCase {
         sleep(2)
         expect("\(count + 2) / \(count + 2)")
         shoot("y6 reader")
-        drag(400, 0)
+        // The system turns the page after half of the width, or after a flick.
+        drag(900, 0)
         expect("\(count + 1) / \(count + 2)")
-        drag(-400, 0)
+        drag(-900, 0)
         expect("\(count + 2) / \(count + 2)")
         sleep(1)
         drag(-500, 0)

@@ -635,8 +635,9 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(note.formulas[0].area).minY, note.pageFrames[1].minY)
         // Notes from before there were pages stay as they are.
         var long = Note()
+        let before = long
         long.insertPage(at: 1)
-        XCTAssertEqual(long, Note(id: long.id, created: long.created))
+        XCTAssertEqual(long, before)
 
         let file = URL.temporaryDirectory.appending(path: "Gaps.pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: file) { context in
