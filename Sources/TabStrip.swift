@@ -54,19 +54,24 @@ struct NightSky: View {
 /// The open notes, like the tabs of a web browser, with the list of all notes before them.
 struct TabStrip: View {
     let tabs: [Note]
+    /// The notes without a tab.
+    let others: [Note]
     /// Nil while the list is shown.
     let open: UUID?
+    /// The note beside it.
+    let side: UUID?
     let onHome: () -> Void
     let onOpen: (UUID) -> Void
     let onClose: (UUID) -> Void
     let onRename: (Note) -> Void
+    let onSide: (UUID?) -> Void
 
     static let height: CGFloat = 38
     private let shape = UnevenRoundedRectangle(topLeadingRadius: 10, topTrailingRadius: 10)
 
     var body: some View {
         GeometryReader { area in
-            let width = min(max((area.size.width - 58) / CGFloat(max(tabs.count, 1)) - 4, 150), 470)
+            let width = min(max((area.size.width - 110) / CGFloat(max(tabs.count, 1)) - 4, 150), 470)
             HStack(spacing: 4) {
                 Button(action: onHome) {
                     Label("노트 목록", systemImage: "house")
@@ -84,11 +89,40 @@ struct TabStrip: View {
                     }
                     .onChange(of: open, initial: true) { if let open { scroll.scrollTo(open) } }
                 }
+                if open != nil { sideButton }
             }
         }
         .frame(height: Self.height)
         .buttonStyle(.plain)
         .foregroundStyle(.white)
+    }
+
+    /// Opens a second note beside the first one, or closes it again.
+    @ViewBuilder private var sideButton: some View {
+        if side != nil {
+            Button { onSide(nil) } label: { sideLabel("나란히 보기 끝내기", "rectangle") }
+        } else {
+            Menu {
+                Section("나란히 볼 노트") {
+                    ForEach((tabs + others).filter { $0.id != open }) { note in
+                        Button(note.title.isEmpty ? "제목 없음" : note.title, systemImage: note.pdfSize == nil ? "note" : "doc.richtext") {
+                            onSide(note.id)
+                        }
+                    }
+                }
+            } label: {
+                sideLabel("나란히 보기", "rectangle.split.2x1")
+            }
+            .disabled(tabs.count + others.count < 2)
+        }
+    }
+
+    private func sideLabel(_ name: String, _ icon: String) -> some View {
+        Label(name, systemImage: icon)
+            .labelStyle(.iconOnly)
+            .foregroundStyle(.white)
+            .frame(width: 48, height: Self.height)
+            .contentShape(Rectangle())
     }
 
     private func tab(_ note: Note) -> some View {
@@ -122,7 +156,9 @@ struct TabStrip: View {
             if !isOpen { shape.strokeBorder(.white.opacity(0.22), lineWidth: 1) }
         }
         .overlay(alignment: .top) {
-            if isOpen { Capsule().fill(Color.starlight).frame(height: 3).padding(.horizontal, 12) }
+            if isOpen || note.id == side {
+                Capsule().fill(Color.starlight.opacity(isOpen ? 1 : 0.5)).frame(height: 3).padding(.horizontal, 12)
+            }
         }
     }
 }

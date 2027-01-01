@@ -1,5 +1,6 @@
 import SwiftUI
 import PencilKit
+import PhotosUI
 
 struct NoteEditor: View {
     @Binding var note: Note
@@ -19,6 +20,9 @@ struct NoteEditor: View {
     /// A structure from another app, shown once the sheet it came from is gone.
     @State private var handedBack: (handoff: Handoff, smiles: String)?
     @State private var draft: StructureDraft?
+    @State private var graphDraft: GraphDraft?
+    @State private var pickingPhoto = false
+    @State private var photo: PhotosPickerItem?
     @State private var showingSettings = false
     @State private var showingPages = false
     @State private var error: String?
@@ -63,6 +67,7 @@ struct NoteEditor: View {
                 PDFReader(
                     note: note, marks: found, currentMark: currentFound, ref: ref, flips: flipsPages,
                     onAddPage: addOuterPage, onPage: { page = ($0, $1) }, onTape: toggle,
+                    onFolded: { ref.canvas?.fold($0) },
                     onPencil: { tools.pen = tools.pen })
                 .id(flipsPages)
             }
@@ -95,13 +100,17 @@ struct NoteEditor: View {
 
     private var canvas: some View {
         NoteCanvas(
-            drawing: $note.drawing, formulas: $note.formulas, tapes: $note.tapes, selected: $selected,
+            drawing: $note.drawing, formulas: $note.formulas, tapes: $note.tapes, cards: $note.cards, selected: $selected,
             pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
             frames: note.pageFrames, flips: flipsPages, onPage: { canvasPage = $0 }, onAddPage: addOuterPage,
             marks: found, currentMark: currentFound, isReadingPDF: $isReadingPDF, onFailure: { error = $0 },
             tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, to: $1) },
-            onDraw: { draft = StructureDraft(point: $0, structure: Chemistry.read($1) ?? .empty) }, capture: note.capture
+            onDraw: { draft = StructureDraft(point: $0, structure: Chemistry.read($1) ?? .empty) }, capture: note.capture,
+            onPickCard: { tools.kind = .lasso },
+            onEditGraph: { card in
+                if let graph = card.graph { graphDraft = GraphDraft(id: card.id, graph: graph, isPlaced: true) }
+            }
         )
         .background(Color(.systemGray5))
     }
@@ -144,6 +153,15 @@ struct NoteEditor: View {
         .fullScreenCover(item: $draft) { draft in
             StructureView(draft: draft) { finish(draft, with: $0) }
         }
+        .sheet(item: $graphDraft) { draft in
+            GraphView(draft: draft) { place($0, from: draft) }
+        }
+        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
+        .onChange(of: photo) { _, new in
+            guard let new else { return }
+            photo = nil
+            Task { await place(new) }
+        }
         .onChange(of: tools) { old, new in
             ref.kind = new.kind
             if new.kind == .read { selected = nil }
@@ -175,6 +193,8 @@ struct NoteEditor: View {
         if busy || isReadingPDF {
             ProgressView().tint(.white).frame(width: 44).accessibilityLabel(busy ? "변환 중" : "PDF 글자 읽는 중")
         }
+        Button { pickingPhoto = true } label: { barLabel("사진 넣기", "photo") }
+        Button { graphDraft = GraphDraft() } label: { barLabel("그래프 그리기", "chart.xyaxis.line") }
         if let addOuterPage {
             Menu {
                 Button("이 페이지 뒤에 빈 페이지 추가", systemImage: "plus.rectangle.on.rectangle") {
@@ -362,9 +382,9 @@ struct NoteEditor: View {
     private func updatePage(_ change: (inout Note) -> Void) {
         var changed = note
         change(&changed)
-        let inkMoved = changed.drawing != note.drawing
+        let hasMoved = changed.drawing != note.drawing || changed.cards != note.cards
         note = changed
-        guard inkMoved, let canvas = ref.view else { return }
+        guard hasMoved, let canvas = ref.view else { return }
         canvas.drawing = changed.drawing
         // Older undo steps refer to strokes that were just moved. Cleared on the next turn of
         // the run loop, because an undo group may still be open during this one.
@@ -373,6 +393,7 @@ struct NoteEditor: View {
 
     private func convert(_ ink: PKDrawing, to kind: Conversion) {
         guard !busy else { return }
+        guard kind != .graph else { return readGraph(ink) }
         guard kind != .sentence else { return convertOnDevice(ink) }
         guard viaApp || APIKey.load(for: provider) != nil else {
             showingSettings = true
@@ -446,6 +467,65 @@ struct NoteEditor: View {
         var formula = Formula(text: structure.smiles, ink: PKDrawing(), origin: corner, fontSize: fontSize)
         formula.structure = structure
         note.formulas.append(formula)
+    }
+
+    /// Where something of this shape fits on the visible page, at most as wide as a part of what is shown.
+    private func place(for size: CGSize, part: CGFloat) -> CGRect {
+        // The reader may show another place than the canvas below it.
+        ref.reader?.moveCanvas()
+        let whole = CGRect(origin: .zero, size: note.size)
+        guard let canvas = ref.view else { return whole }
+        let pages = note.pageFrames
+        let page = pages.indices.contains(canvas.visiblePage) ? pages[canvas.visiblePage] : whole
+        let seen = canvas.visibleArea.intersection(page)
+        let area = seen.isEmpty ? page : seen
+        let scale = min(area.width * part / size.width, area.height * 0.8 / size.height)
+        let (wide, high) = (size.width * scale, size.height * scale)
+        return CGRect(x: area.midX - wide / 2, y: area.midY - high / 2, width: wide, height: high)
+    }
+
+    private func place(_ item: PhotosPickerItem) async {
+        busy = true
+        defer { busy = false }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self) else {
+                throw AppError(errorDescription: "사진을 불러오지 못했습니다.")
+            }
+            let saved = try Card.savePhoto(data)
+            ref.canvas?.insert(Card(frame: place(for: saved.size, part: 0.5), photo: saved.id))
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func place(_ graph: Graph, from draft: GraphDraft) {
+        if draft.isPlaced {
+            guard var card = note.cards?.first(where: { $0.id == draft.id }) else { return }
+            card.graph = graph
+            ref.canvas?.replace(card)
+            return
+        }
+        var frame = place(for: CGSize(width: 1, height: 1), part: 0.4)
+        if let area = draft.area {
+            // Below the handwriting it was read from.
+            frame.origin = CGPoint(
+                x: max(min(area.minX, note.size.width - frame.width), 0), y: max(min(area.maxY + 20, note.size.height - frame.height), 0))
+        }
+        ref.canvas?.insert(Card(frame: frame, graph: graph))
+    }
+
+    /// The AI reads formulas better, but the iPad can do it too. Both are corrected by the user before the graph is placed.
+    private func readGraph(_ ink: PKDrawing) {
+        let png = ink.png(of: ink.bounds.insetBy(dx: -20, dy: -20))
+        let usesAI = !viaApp && APIKey.load(for: provider) != nil
+        busy = true
+        Task {
+            defer { busy = false }
+            var lines = usesAI ? try? await recognizeFunctions(png: png, using: provider) : nil
+            if lines == nil { lines = try? await Task.detached { try readSentences(in: ink) }.value }
+            graphDraft = GraphDraft(
+                graph: Graph(formulas: (lines ?? []).joined(separator: "\n")), handwriting: png, area: ink.bounds)
+        }
     }
 
     private func convertOnDevice(_ ink: PKDrawing) {

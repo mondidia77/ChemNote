@@ -1492,4 +1492,182 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(tape.frame.minX, tapeX, accuracy: 1)
         XCTAssertLessThan(black.frame.minX, blackX - 40)
     }
+
+    /// Opens a note and returns the app, points on its page, and a camera.
+    private func open(_ note: Note) throws -> (app: XCUIApplication, point: (CGFloat, CGFloat) -> XCUICoordinate, shoot: (String) -> Void) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["note"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        return (app, { page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: $0, dy: $1)) }, { name in
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            self.add(shot)
+        })
+    }
+
+    func testStickyNotes() throws {
+        let (app, point, shoot) = try open(Note(title: "Sticky"))
+        func item(_ name: String) -> XCUIElement { app.descendants(matching: .any)[name].firstMatch }
+        // This writing is below the sticky note later.
+        let pen = app.buttons["펜"].firstMatch
+        if !pen.isSelected { pen.tap() }
+        point(250, 330).press(forDuration: 0.05, thenDragTo: point(600, 330))
+        app.buttons["포스트잇"].firstMatch.tap()
+        app.buttons["포스트잇 분홍"].firstMatch.tap()
+        shoot("n1 colors")
+        app.buttons["포스트잇 노랑"].firstMatch.tap()
+        point(400, 300).tap()
+        XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["올가미"].firstMatch.isSelected)
+        shoot("n2 placed")
+
+        pen.tap()
+        point(320, 240).press(forDuration: 0.05, thenDragTo: point(450, 250))
+        point(320, 270).press(forDuration: 0.05, thenDragTo: point(450, 280))
+        shoot("n3 written on it")
+        app.buttons["올가미"].firstMatch.tap()
+        point(480, 380).tap()
+        XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
+        shoot("n4 picked")
+        // It takes its writing along, and uncovers what was below.
+        point(480, 380).press(forDuration: 0.05, thenDragTo: point(780, 440))
+        XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
+        shoot("n5 moved")
+        item("색").tap()
+        item("하늘").tap()
+        XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
+        item("접기").tap()
+        XCTAssertTrue(item("펼치기").waitForExistence(timeout: 5))
+        shoot("n6 folded")
+        // With the pen it opens with a tap.
+        pen.tap()
+        point(590, 250).tap()
+        shoot("n7 opened")
+        app.buttons["올가미"].firstMatch.tap()
+        point(790, 440).doubleTap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("note")
+        shoot("n8 typed")
+        point(200, 200).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        for step in 1...3 { app.buttons["실행 취소"].firstMatch.tap(); shoot("n9 undone \(step)") }
+    }
+
+    func testErasesTapesAndOnlyTheHighlighter() throws {
+        let (app, point, shoot) = try open(Note(title: "Erase", tapes: [Tape(frame: CGRect(x: 300, y: 100, width: 200, height: 60))]))
+        let (pen, eraser) = (app.buttons["펜"].firstMatch, app.buttons["지우개"].firstMatch)
+        if !pen.isSelected { pen.tap() }
+        point(200, 300).press(forDuration: 0.05, thenDragTo: point(700, 300))
+        // Runs below the tape.
+        point(100, 130).press(forDuration: 0.05, thenDragTo: point(700, 130))
+        pen.tap()
+        app.buttons["형광펜"].firstMatch.tap()
+        point(850, 600).tap()
+        point(200, 320).press(forDuration: 0.05, thenDragTo: point(700, 320))
+        shoot("o1 written")
+        eraser.tap()
+        app.buttons["형광펜만"].firstMatch.tap()
+        point(400, 220).press(forDuration: 0.05, thenDragTo: point(420, 420))
+        shoot("o2 highlighter erased")
+        app.buttons["가림 테이프"].firstMatch.tap()
+        let show = app.buttons["모두 보기"].firstMatch
+        XCTAssertTrue(show.isEnabled)
+        shoot("o3 tape options")
+        eraser.tap()
+        app.buttons["획 단위"].firstMatch.tap()
+        point(400, 110).press(forDuration: 0.05, thenDragTo: point(420, 150))
+        shoot("o4 tape rubbed off")
+        app.buttons["가림 테이프"].firstMatch.tap()
+        XCTAssertFalse(show.isEnabled)
+        app.buttons["실행 취소"].firstMatch.tap()
+        XCTAssertTrue(show.isEnabled)
+    }
+
+    func testDrawsAGraph() throws {
+        let (app, point, shoot) = try open(Note(title: "Graph", formulas: [
+            Formula(text: "level", ink: PKDrawing(), origin: CGPoint(x: 60, y: 80), fontSize: 24)
+        ]))
+        app.buttons["그래프 그리기"].firstMatch.tap()
+        let field = app.descendants(matching: .any)["함수식"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        let insert = app.buttons["넣기"].firstMatch
+        XCTAssertFalse(insert.isEnabled)
+        field.tap()
+        field.typeText("y = x^2 - 2x +")
+        XCTAssertFalse(insert.isEnabled)
+        field.typeText(" 1")
+        shoot("h1 preview")
+        XCTAssertTrue(insert.isEnabled)
+        insert.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        shoot("h2 on the page")
+        // Moved until it is nearly level with the text, and held there.
+        let middle = app.descendants(matching: .any)["page"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: -120, dy: 30)), withVelocity: .default, thenHoldForDuration: 1)
+        shoot("h3 moved")
+        let edit = app.descendants(matching: .any)["편집"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "y = x^2 - 2x + 1")
+        app.buttons["취소"].firstMatch.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        // A text that is dragged stops where it is level.
+        point(80, 95).press(forDuration: 0.05, thenDragTo: point(200, 200))
+        shoot("h4 text moved")
+    }
+
+    func testPutsAPhotoOnThePage() throws {
+        let (app, _, shoot) = try open(Note(title: "Photo"))
+        app.buttons["사진 넣기"].firstMatch.tap()
+        // The system's picker, whose pictures are called by their kind and date.
+        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH[c] 'photo' OR label BEGINSWITH '사진'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 30))
+        shoot("p1 picker")
+        photo.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["잘라내기"].firstMatch.waitForExistence(timeout: 30))
+        shoot("p2 on the page")
+    }
+
+    func testShowsTwoNotesBesideEachOther() throws {
+        let (app, _, shoot) = try open(Note(title: "First"))
+        app.buttons["노트 목록"].firstMatch.tap()
+        app.buttons["새 노트"].firstMatch.tap()
+        app.buttons["줄 노트"].firstMatch.tap()
+        let pages = app.descendants(matching: .any).matching(identifier: "page")
+        XCTAssertTrue(pages.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(pages.count, 1)
+        app.buttons["나란히 보기"].firstMatch.tap()
+        app.buttons["First"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["나란히 보기 끝내기"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(pages.count, 2)
+        let pens = app.buttons.matching(NSPredicate(format: "label == '펜'"))
+        XCTAssertEqual(pens.count, 2)
+        if !pens.element(boundBy: 0).isSelected { pens.element(boundBy: 0).tap() }
+        func draw(_ page: Int) {
+            let start = pages.element(boundBy: page).coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 120, dy: 40)))
+        }
+        draw(0)
+        draw(1)
+        shoot("w1 beside")
+        // Undo belongs to its own note.
+        app.buttons.matching(NSPredicate(format: "label == '실행 취소'")).element(boundBy: 0).tap()
+        shoot("w2 left undone")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        shoot("w3 portrait")
+        XCTAssertEqual(pages.count, 2)
+        XCTAssertGreaterThan(pages.element(boundBy: 1).frame.minY, pages.element(boundBy: 0).frame.minY + 100)
+        app.buttons["나란히 보기 끝내기"].firstMatch.tap()
+        XCTAssertEqual(pages.count, 1)
+        shoot("w4 alone again")
+    }
 }

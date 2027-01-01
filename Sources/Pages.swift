@@ -32,8 +32,9 @@ extension Note {
         drawWriting(frame, in: context, inkScale: inkScale)
     }
 
-    /// Draws the handwriting, texts and tapes in a part of the note. The context must be the current one and have the origin of the note.
+    /// Draws the cards, handwriting, texts and tapes in a part of the note. The context must be the current one and have the origin of the note.
     func drawWriting(_ frame: CGRect, in context: CGContext, inkScale: CGFloat) {
+        for card in cards ?? [] { card.drawOnPage(in: frame, scale: inkScale) }
         if drawing.strokes.contains(where: { $0.renderBounds.intersects(frame) }) {
             drawing.ink(in: frame, scale: inkScale).draw(in: frame)
         }

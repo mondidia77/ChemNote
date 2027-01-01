@@ -53,6 +53,11 @@ final class ReaderContent: NSObject, PDFDocumentDelegate {
     /// The topmost tape at a point of the note.
     func tape(at point: CGPoint) -> Tape? { note.tapes?.last { $0.frame.contains(point) } }
 
+    /// The topmost card at a point of the note, when it is folded.
+    func foldedCard(at point: CGPoint) -> Card? {
+        note.cards?.last { $0.shown.contains(point) }.flatMap { $0.isFolded ? $0 : nil }
+    }
+
     /// Draws the writing over a page of this size, whose bottom left corner is at the origin. Called on background threads.
     fileprivate func draw(_ position: Int, size: CGSize, in context: CGContext) {
         guard frames.indices.contains(position) else { return }
@@ -153,6 +158,8 @@ struct PDFReader: UIViewRepresentable {
     /// Gets the visible page, counted from 0, and the number of pages.
     let onPage: (Int, Int) -> Void
     let onTape: (Tape) -> Void
+    /// A folded sticky note was touched.
+    let onFolded: (Card) -> Void
     /// The Pencil touched the page, which is a wish to write.
     let onPencil: () -> Void
 
@@ -319,6 +326,8 @@ struct PDFReader: UIViewRepresentable {
 
         private func tape(at point: CGPoint) -> Tape? { notePoint(at: point).flatMap { content?.tape(at: $0) } }
 
+        private func foldedCard(at point: CGPoint) -> Card? { notePoint(at: point).flatMap { content?.foldedCard(at: $0) } }
+
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             if touch.type == .pencil {
                 let onPencil = parent.onPencil
@@ -326,7 +335,8 @@ struct PDFReader: UIViewRepresentable {
                 return false
             }
             if gesture == pull { return true }
-            return tape(at: touch.location(in: view)) != nil
+            let point = touch.location(in: view)
+            return tape(at: point) != nil || foldedCard(at: point) != nil
         }
 
         func gestureRecognizer(
@@ -334,7 +344,8 @@ struct PDFReader: UIViewRepresentable {
         ) -> Bool { true }
 
         @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-            if let tape = tape(at: gesture.location(in: view)) { parent.onTape(tape) }
+            let point = gesture.location(in: view)
+            if let tape = tape(at: point) { parent.onTape(tape) } else if let card = foldedCard(at: point) { parent.onFolded(card) }
         }
     }
 }

@@ -1466,6 +1466,138 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertFalse(hint.isFull)
     }
 
+    func testReadsFunctions() throws {
+        func value(_ text: String, _ x: Double) throws -> Double { try XCTUnwrap(readFunction(text), text)(x) }
+        for (text, x, wanted) in [
+            ("y = x² − 2x + 1", 3, 4), ("f(x)=2x^2", 3, 18), ("-x^2", 2, -4), ("1/2x", 4, 2), ("(x+1)(x−1)", 3, 8),
+            ("2^-x", 1, 0.5), ("2^3^2", 0, 512), ("|x - 3| + 1", 1, 3), ("2|x|", -2, 4), ("√(x+1)", 8, 3), ("x·3 ÷ 2", 4, 6),
+            ("sin 2x", .pi / 4, 1), ("2sin x cos x", .pi / 4, 1), ("sin²x + cos²x", 0.7, 1), ("ln e^x", 2, 2), ("log 100", 0, 2),
+            ("e^(-x)", 0, 1), ("x⁻¹", 4, 0.25), ("2πx", 1, 2 * .pi), ("arctan(1)", 0, .pi / 4), ("X", 5, 5), ("sin(x)^2", .pi / 2, 1)
+        ] as [(String, Double, Double)] {
+            XCTAssertEqual(try value(text, x), wanted, accuracy: 1e-9, text)
+        }
+        XCTAssertEqual(try value("y = e²ˣ", 1), M_E * M_E, accuracy: 1e-9)
+        for text in ["", "y =", "H₂O", "x +", "(x", "x)", "2 = x", "x = y = 2", "1.2.3", "|x", "a x", "sin"] {
+            XCTAssertNil(readFunction(text), text)
+        }
+        XCTAssertEqual(Graph.step(for: 10), 2)
+        XCTAssertEqual(Graph.step(for: 0.6), 0.1, accuracy: 1e-9)
+    }
+
+    func testDrawsGraphs() throws {
+        func picture(_ graph: Graph) -> UIImage {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let area = CGRect(x: 0, y: 0, width: 300, height: 300)
+            return UIGraphicsImageRenderer(bounds: area, format: format).image { _ in graph.draw(in: area) }
+        }
+        var graph = Graph(formulas: "y = x² − 2\ny = tan x\n\ny = ln x\ny = 2sin 3x")
+        XCTAssertEqual(graph.lines.count, 4)
+        XCTAssertEqual(graph.unread, [])
+        let shot = XCTAttachment(image: picture(graph))
+        shot.name = "graph"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let empty = picture(Graph(formulas: ""))
+        XCTAssertNotEqual(picture(graph).pngData(), empty.pngData())
+        graph.formulas = "abc"
+        XCTAssertEqual(graph.unread, ["abc"])
+        graph.maxX = graph.minX
+        XCTAssertFalse(graph.hasArea)
+        // Huge numbers and an empty range must not stop the app.
+        _ = picture(graph)
+        _ = picture(Graph(formulas: "e^(x^9)\n1/x\n1/0\n-1/0", minX: -900, maxX: 900))
+    }
+
+    /// Nothing written may be lost when a sticky note is put on it, moved, folded and taken away.
+    func testStickyNotesCarryAndCoverWriting() throws {
+        func line(_ y: CGFloat, _ time: Double, from x: CGFloat = 100) -> PKStroke {
+            let points = stride(from: x, through: x + 80, by: 5).map { x in
+                PKStrokePoint(location: CGPoint(x: x, y: y), timeOffset: 0, size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: 1)
+            }
+            return PKStroke(ink: PKInk(.pen), path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSinceReferenceDate: time)))
+        }
+        func rows(_ drawing: PKDrawing?) -> [Int] { (drawing?.strokes ?? []).map { Int($0.renderBounds.midY.rounded()) }.sorted() }
+        func text(_ y: CGFloat) -> Formula { Formula(text: "t\(Int(y))", ink: PKDrawing(), origin: CGPoint(x: 120, y: y), fontSize: 14) }
+        var card = Card(frame: CGRect(x: 90, y: 90, width: 200, height: 200), color: 0xFAE16B)
+        var page = Sheet(
+            drawing: PKDrawing(strokes: [line(150, 1), line(500, 2), line(160, 3, from: 20)]),
+            formulas: [text(200), text(520)], cards: [card])
+        page.lay(card.id)
+        // Also what only reaches under it.
+        XCTAssertEqual(rows(page.drawing), [500])
+        XCTAssertEqual(rows(page.cards[0].inkBelow), [150, 160])
+        XCTAssertEqual(page.formulas.map(\.text), ["t520"])
+        XCTAssertEqual(page.contents(of: [card.id]).strokes, [])
+
+        page.drawing = page.drawing.appending(PKDrawing(strokes: [line(220, 4)]))
+        page.formulas.append(text(240))
+        XCTAssertEqual(page.contents(of: [card.id]).strokes, [1])
+        XCTAssertEqual(page.contents(of: [card.id]).texts, [page.formulas[1].id])
+
+        page.fold(card.id)
+        XCTAssertTrue(page.cards[0].isFolded)
+        XCTAssertEqual(page.cards[0].shown.size.width, Card.foldedSize)
+        XCTAssertEqual(rows(page.drawing), [150, 160, 500])
+        XCTAssertEqual(Set(page.formulas.map(\.text)), ["t200", "t520"])
+
+        // Folded it takes its writing along, also to another page and through a file.
+        var note = Note(drawing: page.drawing, formulas: page.formulas, pageCount: 2, cards: page.cards)
+        XCTAssertFalse(note.isEmpty(page: 0))
+        note = try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(note))
+        note.arrangePages([1, 0])
+        let top = note.pageFrames[1].minY
+        card = try XCTUnwrap(note.cards?.first)
+        XCTAssertEqual(card.frame.minY, 90 + top)
+        XCTAssertEqual(rows(card.ink), [220 + Int(top)])
+        XCTAssertEqual(try note.find("t240").count, 1)
+
+        page = Sheet(drawing: note.drawing, formulas: note.formulas, cards: [card])
+        page.fold(card.id)
+        XCTAssertEqual(rows(page.drawing), [500, 220].map { $0 + Int(top) }.sorted())
+        XCTAssertEqual(Set(page.formulas.map(\.text)), ["t240", "t520"])
+        page.remove([card.id])
+        XCTAssertEqual(rows(page.drawing), [150, 160, 220, 500].map { $0 + Int(top) })
+        XCTAssertEqual(page.formulas.count, 3)
+        XCTAssertEqual(page.cards, [])
+        // A note from before there were cards.
+        XCTAssertNil(try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(Note())).cards)
+    }
+
+    func testAlignsWithNeighbors() {
+        let box = CGRect(x: 104, y: 300, width: 50, height: 40)
+        let others = [CGRect(x: 100, y: 0, width: 80, height: 30), CGRect(x: 400, y: 297, width: 60, height: 50)]
+        let found = aligned(box, with: others, within: 6)
+        XCTAssertEqual(found.shift.x, -4)
+        // The middles are nearer than the edges.
+        XCTAssertEqual(found.shift.y, 2)
+        XCTAssertEqual(found.lines.count, 2)
+        XCTAssertEqual(aligned(box, with: others, within: 1).shift, .zero)
+        XCTAssertTrue(aligned(box, with: others, within: 1).lines.isEmpty)
+    }
+
+    func testKeepsPhotosSmall() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 4000, height: 3000), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4000, height: 3000))
+        }
+        let saved = try Card.savePhoto(try XCTUnwrap(large.jpegData(compressionQuality: 0.5)))
+        defer { try? FileManager.default.removeItem(at: Card.photoURL(saved.id)) }
+        XCTAssertEqual(saved.size, CGSize(width: 2400, height: 1800))
+        let note = Note(pageCount: 1, cards: [Card(frame: CGRect(x: 0, y: 0, width: 400, height: 300), photo: saved.id)])
+        let picture = note.capture(CGRect(x: 100, y: 100, width: 10, height: 10))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+            .draw(try XCTUnwrap(picture.cgImage), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertGreaterThan(pixel[0], 200)
+        XCTAssertLessThan(pixel[1], 60)
+        XCTAssertThrowsError(try Card.savePhoto(Data("no picture".utf8)))
+    }
+
     private func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
         if let match = view as? T { return match }
         return view.subviews.lazy.compactMap { self.find(type, in: $0) }.first

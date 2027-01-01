@@ -16,6 +16,8 @@ struct NoteList: View {
     @AppStorage("tabs") private var tabIDs = ""
     /// The note of the chosen tab, or nil for the list.
     @State private var open: UUID?
+    /// The note beside the open one.
+    @State private var side: UUID?
     /// What each tab shows, until the app is closed.
     @State private var refs: [UUID: CanvasRef] = [:]
     /// Whether the open note was chosen among search results.
@@ -37,11 +39,12 @@ struct NoteList: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TabStrip(tabs: tabs, open: open, onHome: { show(nil) }, onOpen: { show($0) }, onClose: close, onRename: rename)
+            TabStrip(
+                tabs: tabs, others: store.notes.filter { note in !tabs.contains { $0.id == note.id } }, open: open, side: side,
+                onHome: { show(nil) }, onOpen: { show($0) }, onClose: close, onRename: rename, onSide: showBeside)
             // Not pushed, because swiping back would get in the way of drawing.
             if let note = store.notes.first(where: { $0.id == open }) {
-                NoteEditor(note: store.binding(for: note), find: opensFound ? query : "", ref: refs[note.id] ?? CanvasRef())
-                    .id(note.id)
+                editors(note, beside: store.notes.first { $0.id == side })
             } else {
                 NavigationStack { libraryWithAlerts }
             }
@@ -65,6 +68,25 @@ struct NoteList: View {
         } message: { Text($0) }
     }
 
+    /// Beside each other, or below each other on an upright iPad.
+    private func editors(_ note: Note, beside other: Note?) -> some View {
+        GeometryReader { area in
+            // The keyboard must not turn them.
+            let isWide = area.size.width > area.size.height + area.safeAreaInsets.bottom
+            let layout = isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                NoteEditor(note: store.binding(for: note), find: opensFound ? query : "", ref: refs[note.id] ?? CanvasRef())
+                    .id(note.id)
+                if let other {
+                    Color.night.frame(width: isWide ? 4 : nil, height: isWide ? nil : 4)
+                    NoteEditor(note: store.binding(for: other), ref: refs[other.id] ?? CanvasRef())
+                        .background(alignment: .top) { NightSky().frame(height: toolBarHeight) }
+                        .id(other.id)
+                }
+            }
+        }
+    }
+
     /// Without the notes that were deleted.
     private var tabs: [Note] {
         tabIDs.split(separator: ",").compactMap { id in store.notes.first { $0.id.uuidString == id } }
@@ -75,22 +97,39 @@ struct NoteList: View {
     /// Shows a note in its tab, which is added when it has none, or the list.
     private func show(_ note: UUID?, found: Bool = false) {
         guard note != open else { return }
-        if let open { refs[open]?.rememberPlace() }
-        if let note {
-            let ids = tabs.map(\.id)
-            if !ids.contains(note) { setTabs(ids + [note]) }
-            if refs[note] == nil { refs[note] = CanvasRef() }
-        }
+        rememberPlaces()
+        if let note { addTab(note) }
+        // The one beside it changes its place with the open one.
+        if note == nil { side = nil } else if note == side { side = open }
         opensFound = found
         open = note
+    }
+
+    /// Shows a second note, or with nil only the open one again.
+    private func showBeside(_ note: UUID?) {
+        rememberPlaces()
+        if let note { addTab(note) }
+        side = note
+    }
+
+    private func rememberPlaces() {
+        for note in [open, side] { if let note { refs[note]?.rememberPlace() } }
+    }
+
+    private func addTab(_ note: UUID) {
+        let ids = tabs.map(\.id)
+        if !ids.contains(note) { setTabs(ids + [note]) }
+        if refs[note] == nil { refs[note] = CanvasRef() }
     }
 
     /// Closes only the tab. The note to the right is shown then, or else the one to the left.
     private func close(_ note: UUID) {
         let ids = tabs.map(\.id)
         let rest = ids.filter { $0 != note }
+        let beside = side
+        if note == side || note == open, side != nil { showBeside(nil) }
         if note == open {
-            show(rest.isEmpty ? nil : rest[min(ids.firstIndex(of: note) ?? 0, rest.count - 1)])
+            show(beside ?? (rest.isEmpty ? nil : rest[min(ids.firstIndex(of: note) ?? 0, rest.count - 1)]))
         }
         refs[note] = nil
         setTabs(rest)

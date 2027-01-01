@@ -469,6 +469,14 @@ extension PKDrawing {
         }
     }
 
+    /// The places of the shapes, without the strokes at these positions.
+    func shapeFrames(in area: CGRect, except left: [Int]) -> [CGRect] {
+        let skipped = Set(left)
+        let shapes = strokes.indices.filter { !skipped.contains($0) && strokes[$0].renderBounds.intersects(area) && strokes[$0].isShape }
+            .map { strokes[$0] }
+        return shapes.indices.filter { outermost(around: $0, of: shapes) == $0 }.map { shapes[$0].renderBounds }
+    }
+
     /// The direction of the longest straight line of the shapes, 0 for handwriting.
     var slant: CGFloat {
         let lines = strokes.filter(\.isShape).flatMap { zip($0.places, $0.places.dropFirst()) }

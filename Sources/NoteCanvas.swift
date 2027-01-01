@@ -10,6 +10,10 @@ final class CanvasRef {
     /// What the tab of the note showed when another one was chosen.
     private(set) var place: (corner: CGPoint, zoom: CGFloat)?
     var kind: ToolSettings.Kind?
+    /// The card to be picked as soon as the canvas shows it.
+    var wantedCard: UUID?
+
+    @MainActor var canvas: NoteCanvas.Coordinator? { view?.delegate as? NoteCanvas.Coordinator }
 
     @MainActor func rememberPlace() {
         reader?.moveCanvas()
@@ -45,6 +49,9 @@ final class PageCanvas: PKCanvasView {
     /// Hide the pages before and after the one that is shown.
     private let curtains = [UIView(), UIView()]
     private var placedSize = CGSize.zero
+    /// Its own, because that of the window is shared with the note beside this one.
+    private let steps = UndoManager()
+    override var undoManager: UndoManager? { steps }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -52,6 +59,11 @@ final class PageCanvas: PKCanvasView {
         guard bounds.size != placedSize else { return }
         placedSize = bounds.size
         placePage()
+    }
+
+    /// The part of the note on the screen.
+    var visibleArea: CGRect {
+        CGRect(origin: corner, size: CGSize(width: bounds.width / zoomScale, height: bounds.height / zoomScale))
     }
 
     /// The page in the middle of the screen.
@@ -310,7 +322,7 @@ final class PullHint: UIView {
 
 /// What selected handwriting is turned into.
 enum Conversion {
-    case formula, sentence, structure
+    case formula, sentence, structure, graph
 }
 
 /// What the menu of a tapped text can ask the editor to do.
@@ -322,6 +334,7 @@ struct NoteCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
     @Binding var formulas: [Formula]
     @Binding var tapes: [Tape]?
+    @Binding var cards: [Card]?
     @Binding var selected: UUID?
     let pageSize: CGSize
     let pageCount: Int?
@@ -347,6 +360,9 @@ struct NoteCanvas: UIViewRepresentable {
     /// Starts a structure around a point, with the line that was drawn there, if any.
     let onDraw: (CGPoint, [CGPoint]) -> Void
     let capture: (CGRect) -> UIImage
+    /// A card was put down or touched, which the lasso moves.
+    let onPickCard: () -> Void
+    let onEditGraph: (Card) -> Void
 
     func makeUIView(context: Context) -> PageCanvas {
         let canvas = PageCanvas()
@@ -385,10 +401,15 @@ struct NoteCanvas: UIViewRepresentable {
             context.coordinator.toolChanged()
         }
         context.coordinator.updateGestures()
+        context.coordinator.showCards()
         context.coordinator.showTexts()
         context.coordinator.showTapes()
         context.coordinator.showMarks()
         context.coordinator.readVisiblePages()
+        if let card = ref.wantedCard, tools.kind == .lasso, cards?.contains(where: { $0.id == card }) == true {
+            ref.wantedCard = nil
+            context.coordinator.pickCard(card)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -427,9 +448,9 @@ struct NoteCanvas: UIViewRepresentable {
         private var lassoPoints: [CGPoint] = []
         /// Where the touch landed. Once the drag is recognized it can already be beside the handle.
         private var lassoStart = CGPoint.zero
-        /// What was picked with the lasso: positions in `drawing`, texts, and the area around them.
+        /// What was picked with the lasso: positions in `drawing`, texts, cards, and the area around them.
         /// `capture` is what the lasso went around. With nothing there, both are the same.
-        private var picked: (strokes: [Int], texts: [UUID], area: CGRect, capture: CGRect, drawing: PKDrawing)?
+        private var picked: (strokes: [Int], texts: [UUID], cards: [UUID], area: CGRect, capture: CGRect, drawing: PKDrawing)?
         /// Around what is picked, with the handles that resize and turn it.
         private let pickedOutline = SelectionOutline()
         private enum Handle { case resize, turn }
@@ -462,6 +483,15 @@ struct NoteCanvas: UIViewRepresentable {
         /// Whether the touch of a tap also writes, so that a finger beside the Pencil erases nothing.
         private var tapWrites = false
         private var tapeViews: [TapeView] = []
+        /// Between the paper and the ink.
+        private let cardLayer = UIView()
+        private var shownCards: [Card] = []
+        /// The places that what is being moved can be level with, and the lines that show it.
+        private var neighbors: [CGRect] = []
+        private let guides = CAShapeLayer()
+        /// Where the eraser was, and the tapes it has taken off since it was put down. What was below them stays.
+        private var rubbed: CGPoint?
+        private var peeled: [CGRect] = []
         private let markLayers = [CAShapeLayer(), CAShapeLayer()]
         private var pdfPages: PDFPages?
         /// The text selected in the PDF.
@@ -502,6 +532,11 @@ struct NoteCanvas: UIViewRepresentable {
             background?.removeFromSuperview()
             background = view
             canvas.insertSubview(view, at: 0)
+            cardLayer.isUserInteractionEnabled = false
+            pinToOrigin(cardLayer)
+            cardLayer.bounds = CGRect(origin: .zero, size: size)
+            cardLayer.transform = view.transform
+            canvas.insertSubview(cardLayer, aboveSubview: view)
             canvas.pageSize = size
             canvas.contentSize = CGSize(width: size.width * scale, height: size.height * scale)
             layer.bounds = CGRect(origin: .zero, size: size)
@@ -518,6 +553,7 @@ struct NoteCanvas: UIViewRepresentable {
             let scale = scrollView.zoomScale
             background?.transform = CGAffineTransform(scaleX: scale, y: scale)
             layer.transform = CGAffineTransform(scaleX: scale, y: scale)
+            cardLayer.transform = layer.transform
             (scrollView as? PageCanvas)?.placePage()
             scrollView.accessibilityValue = "\(Int((scale * 100).rounded()))%"
         }
@@ -554,6 +590,7 @@ struct NoteCanvas: UIViewRepresentable {
             hold.onHold = { [weak self] in self?.straighten($0) ?? false }
             hold.onMove = { [weak self] in
                 self?.showEraser(at: $0)
+                self?.rub(to: $0)
                 if let tip = $0 { self?.resizeShape(to: tip) } else { self?.strokeLifted() }
             }
             shapePreview.fillColor = nil
@@ -567,6 +604,10 @@ struct NoteCanvas: UIViewRepresentable {
             cornerMark.fillColor = UIColor.systemBlue.withAlphaComponent(0.25).cgColor
             cornerMark.strokeColor = UIColor.systemBlue.cgColor
             layer.layer.addSublayer(cornerMark)
+            guides.zPosition = 4
+            guides.fillColor = nil
+            guides.strokeColor = UIColor.systemPink.cgColor
+            layer.layer.addSublayer(guides)
             shapeTap.addTarget(self, action: #selector(shapeTapped))
             shapeTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             shapeTap.cancelsTouchesInView = false
@@ -613,10 +654,13 @@ struct NoteCanvas: UIViewRepresentable {
         private var isLassoing: Bool { parent.tools.kind == .lasso }
         /// Tools whose drags are handled here instead of by the canvas.
         private var isPicking: Bool {
-            isLassoing || isShaping || isTaping || isDrawingStructure || isErasingStrokes || [.select, .read].contains(parent.tools.kind)
+            isLassoing || isShaping || isTaping || isDrawingStructure || isErasingStrokes || [.select, .read, .sticky].contains(parent.tools.kind)
         }
         private var isDrawingStructure: Bool { parent.tools.kind == .structure }
-        private var isErasingStrokes: Bool { parent.tools.kind == .eraser && parent.tools.erasesStrokes }
+        private var isErasingStrokes: Bool {
+            parent.tools.kind == .eraser && (parent.tools.erasesStrokes || parent.tools.erasesHighlighterOnly)
+        }
+        private var isSticking: Bool { parent.tools.kind == .sticky }
         private var isTaping: Bool { parent.tools.kind == .tape }
         private var isWriting: Bool { parent.tools.kind == .pen || parent.tools.kind == .highlighter }
         private var isShaping: Bool { parent.tools.kind == .shape }
@@ -636,7 +680,7 @@ struct NoteCanvas: UIViewRepresentable {
         /// Also deselects when a touch lands beside the texts.
         private func takesTouch(at point: CGPoint, isTouch: Bool) -> Bool {
             // While typing, touches beside the text end it or are handwriting for it.
-            if editing != nil || tape(at: point) != nil || text(at: point) != nil { return true }
+            if editing != nil || tape(at: point) != nil || text(at: point) != nil || card(at: point)?.isFolded == true { return true }
             if isTouch, parent.selected != nil {
                 DispatchQueue.main.async { self.parent.selected = nil }
             }
@@ -659,7 +703,7 @@ struct NoteCanvas: UIViewRepresentable {
             }
             if gesture == lasso, gesture.numberOfTouches == 0 { lassoStart = point }
             // Beside the texts a single tap then does not have to wait for a second one.
-            if gesture == doubleTap { return text(at: point) != nil }
+            if gesture == doubleTap { return text(at: point) != nil || isLassoing && sticky(at: point) != nil }
             if gesture == closingTap {
                 guard let frame = editing?.view.frame else { return false }
                 // The dot of an i is a tap too, so near the text the Pencil always writes.
@@ -707,6 +751,15 @@ struct NoteCanvas: UIViewRepresentable {
             if let tape = tape(at: point) { return touch(tape) }
             let formula = text(at: point)?.formula
             if isShaping || isLassoing, formula == nil, pickShape(at: point) { return showMenu(at: point) }
+            if formula == nil, let card = card(at: point) {
+                if isLassoing { return pickCard(card.id) }
+                if card.isFolded { return fold(card) }
+                if isSticking {
+                    parent.ref.wantedCard = card.id
+                    return parent.onPickCard()
+                }
+            }
+            if isSticking, formula == nil { return stick(at: point) }
             // The first tap beside a shape only lets go of it.
             if isShaping, formula == nil, !hadPicked, let canvas = layer.superview as? PKCanvasView {
                 // Looks the same size at every zoom.
@@ -888,14 +941,28 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         @objc private func doubleTapped() {
-            guard let id = text(at: doubleTap.location(in: layer))?.formula.id else { return }
+            let point = doubleTap.location(in: layer)
             menu.dismissMenu()
-            edit(id)
+            if let id = text(at: point)?.formula.id { edit(id) } else if let card = sticky(at: point) { type(on: card) }
         }
 
         /// Starts a new text whose first line is at the point.
         private func type(at point: CGPoint) {
             guard let formula = typed("", at: point) else { return }
+            parent.formulas = parent.formulas.filter { !$0.isBlankTyping } + [formula]
+            edit(formula.id)
+        }
+
+        /// Starts a text in the middle of a sticky note, or goes on with the one that is there.
+        private func type(on card: Card) {
+            pick([])
+            guard let sheet else { return }
+            let texts = sheet.contents(of: [card.id]).texts
+            if let old = parent.formulas.last(where: { texts.contains($0.id) && $0.structure == nil }) { return edit(old.id) }
+            let size = card.frame.width / 11
+            let formula = Formula(
+                text: "", ink: PKDrawing(), origin: CGPoint(x: card.frame.minX + size * 0.7, y: card.frame.midY - size * 0.6),
+                fontSize: size, wrapWidth: card.frame.width - size * 1.4)
             parent.formulas = parent.formulas.filter { !$0.isBlankTyping } + [formula]
             edit(formula.id)
         }
@@ -940,7 +1007,7 @@ struct NoteCanvas: UIViewRepresentable {
 
         func updateGestures() {
             for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
-            lasso.isEnabled = editing == nil && (isPicking || isWriting)
+            lasso.isEnabled = editing == nil && (isPicking || isWriting) && !isSticking
             shapeTap.isEnabled = editing == nil && isWriting && !parent.fingerDraws
             turn.isEnabled = editing == nil && parent.flips
             turn.minimumNumberOfTouches = parent.fingerDraws ? 2 : 1
@@ -982,6 +1049,7 @@ struct NoteCanvas: UIViewRepresentable {
             format.scale = canvas.traitCollection.displayScale * canvas.zoomScale
             let picture = UIGraphicsImageRenderer(bounds: area, format: format).image { context in
                 drawPage(area, context.cgContext)
+                shownCards.forEach { $0.drawOnPage(in: area, scale: format.scale) }
                 // Without the stroke, which is only added once it is finished.
                 canvas.drawing.ink(in: area, scale: format.scale).draw(in: area)
             }
@@ -1177,7 +1245,13 @@ struct NoteCanvas: UIViewRepresentable {
         private func erase(to point: CGPoint) {
             guard let erasing, let canvas = layer.superview as? PKCanvasView else { return }
             self.erasing?.last = point
-            let left = erasing.left.filter { !$0.stroke.isTouched(from: erasing.last, to: point, within: parent.tools.points / 2, in: $0.area) }
+            // Nobody sees what is below a tape, also not while it comes off.
+            guard !peeled.contains(where: { $0.contains(point) }), tape(at: point)?.isHiding != true else { return }
+            let onlyHighlighter = parent.tools.erasesHighlighterOnly
+            let left = erasing.left.filter { stroke, area in
+                onlyHighlighter && stroke.ink.inkType != .marker
+                    || !stroke.isTouched(from: erasing.last, to: point, within: parent.tools.points / 2, in: area)
+            }
             guard left.count < erasing.left.count else { return }
             self.erasing?.left = left
             canvas.drawing = PKDrawing(strokes: left.map(\.stroke))
@@ -1204,19 +1278,161 @@ struct NoteCanvas: UIViewRepresentable {
             if lasso.state != .began, lasso.state != .changed { endErasing() }
         }
 
+        // MARK: Sticky notes, pictures and graphs
+
+        /// The note as the canvas shows it.
+        private var sheet: Sheet? {
+            (layer.superview as? PKCanvasView).map { Sheet(drawing: $0.drawing, formulas: parent.formulas, cards: parent.cards ?? []) }
+        }
+
+        /// The topmost one.
+        private func card(at point: CGPoint) -> Card? { parent.cards?.last { $0.shown.contains(point) } }
+
+        private func sticky(at point: CGPoint) -> Card? { card(at: point).flatMap { $0.color != nil && !$0.isFolded ? $0 : nil } }
+
+        func showCards() {
+            let cards = parent.cards ?? []
+            guard cards != shownCards else { return }
+            shownCards = cards
+            cardLayer.subviews.forEach { $0.removeFromSuperview() }
+            for card in cards {
+                let area = card.areaBelow
+                if !area.isNull {
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 3
+                    let view = UIImageView(image: UIGraphicsImageRenderer(bounds: area, format: format).image { _ in
+                        card.drawBelow(in: area, scale: 3)
+                    })
+                    view.frame = area
+                    cardLayer.addSubview(view)
+                }
+                cardLayer.addSubview(CardView(card: card))
+            }
+        }
+
+        /// Picks a card with what is written on it, and offers what can be done with it.
+        func pickCard(_ id: UUID) {
+            guard let inside = sheet?.contents(of: [id]) else { return }
+            pick(inside.strokes, texts: inside.texts, cards: [id])
+            DispatchQueue.main.async {
+                guard let area = self.picked?.area else { return }
+                self.showMenu(at: CGPoint(x: area.midX, y: area.minY))
+            }
+        }
+
+        private func stick(at point: CGPoint) {
+            guard let canvas = layer.superview as? PKCanvasView else { return }
+            // Looks the same size at every zoom.
+            let side = min(260 / canvas.zoomScale, parent.pageSize.width / 2)
+            let corner = CGPoint(
+                x: min(max(point.x - side / 2, 0), parent.pageSize.width - side),
+                y: min(max(point.y - side / 2, 0), max(parent.pageSize.height - side, 0)))
+            insert(Card(frame: CGRect(origin: corner, size: CGSize(width: side, height: side)), color: parent.tools.stickyColor))
+        }
+
+        /// Puts a new card on the page and picks it.
+        func insert(_ card: Card) {
+            guard var sheet else { return }
+            sheet.cards.append(card)
+            sheet.lay(card.id)
+            change(to: sheet)
+            parent.ref.wantedCard = card.id
+            parent.onPickCard()
+        }
+
+        /// Gives a card another color or graph.
+        func replace(_ card: Card) {
+            guard var sheet, let index = sheet.cards.firstIndex(where: { $0.id == card.id }) else { return }
+            sheet.cards[index] = card
+            change(to: sheet)
+            pickCard(card.id)
+        }
+
+        func fold(_ card: Card) {
+            guard var sheet else { return }
+            sheet.fold(card.id)
+            change(to: sheet)
+        }
+
+        private func change(to sheet: Sheet) {
+            var texts: [UUID: Formula?] = [:]
+            for old in parent.formulas where !sheet.formulas.contains(old) {
+                texts.updateValue(sheet.formulas.first { $0.id == old.id }, forKey: old.id)
+            }
+            for new in sheet.formulas where !parent.formulas.contains(where: { $0.id == new.id }) { texts.updateValue(new, forKey: new.id) }
+            change(sheet.drawing, texts: texts, cards: sheet.cards)
+        }
+
+        // MARK: Level with others
+
+        /// What is near on the screen, without what is being moved.
+        private func findNeighbors(except strokes: [Int], texts: [UUID], cards: [UUID]) {
+            guard let canvas = layer.superview as? PageCanvas else { return }
+            let area = canvas.visibleArea
+            neighbors = parent.frames.filter { $0.intersects(area) }
+            neighbors += canvas.drawing.shapeFrames(in: area, except: strokes)
+            neighbors += parent.formulas.filter { !texts.contains($0.id) }.compactMap { $0.layout?.frame }.filter { $0.intersects(area) }
+            neighbors += (parent.cards ?? []).filter { !cards.contains($0.id) }.map(\.shown).filter { $0.intersects(area) }
+        }
+
+        /// How far it has to go on to be level with a neighbor. Shows the lines to it.
+        private func level(_ frame: CGRect) -> CGPoint {
+            let point = 1 / layer.transform.a
+            let (shift, lines) = aligned(frame, with: neighbors, within: 6 * point)
+            let path = CGMutablePath()
+            for (start, end) in lines { path.addLines(between: [start, end]) }
+            withoutAnimation {
+                guides.lineWidth = point
+                guides.path = path
+            }
+            return shift
+        }
+
+        private func hideGuides() {
+            neighbors = []
+            guides.path = nil
+        }
+
         // MARK: Tapes
+
+        /// The eraser takes off every tape it is rubbed over. Nil when it is lifted.
+        private func rub(to point: CGPoint?) {
+            if rubbed == nil { peeled = [] }
+            defer { rubbed = point }
+            guard let point, parent.tools.kind == .eraser, !parent.tools.erasesHighlighterOnly, let tapes = parent.tapes else { return }
+            let start = rubbed ?? point
+            let steps = max(Int(hypot(point.x - start.x, point.y - start.y) / 4), 1)
+            let way = (0...steps).map { step in
+                let part = CGFloat(step) / CGFloat(steps)
+                return CGPoint(x: start.x + (point.x - start.x) * part, y: start.y + (point.y - start.y) * part)
+            }
+            // A tape that only marks its place is not in the way of erasing there.
+            let hit = tapes.filter { tape in tape.isHiding && way.contains { tape.frame.contains($0) } }
+            guard !hit.isEmpty else { return }
+            peeled += hit.map(\.frame)
+            setTapes(tapes.filter { tape in !hit.contains { $0.id == tape.id } })
+        }
+
+        private func setTapes(_ tapes: [Tape]?) {
+            let old = parent.tapes
+            (layer.superview as? PKCanvasView)?.undoManager?.registerUndo(withTarget: self) { coordinator in
+                MainActor.assumeIsolated { coordinator.setTapes(old) }
+            }
+            parent.tapes = tapes
+            showTapes()
+        }
 
         private func tape(at point: CGPoint) -> Tape? { parent.tapes?.last { $0.frame.contains(point) } }
 
         /// Shows what is below or covers it again. The eraser takes the tape off.
         private func touch(_ tape: Tape) {
             guard let index = parent.tapes?.firstIndex(where: { $0.id == tape.id }) else { return }
-            if parent.tools.kind == .eraser {
-                parent.tapes?.remove(at: index)
+            if parent.tools.kind == .eraser, !parent.tools.erasesHighlighterOnly {
+                setTapes(parent.tapes?.filter { $0.id != tape.id })
             } else {
                 parent.tapes?[index].isHiding.toggle()
+                showTapes()
             }
-            showTapes()
         }
 
         /// Puts a tape on the area of the drag.
@@ -1259,8 +1475,11 @@ struct NoteCanvas: UIViewRepresentable {
 
         private static let inkType = PKAppleDrawingTypeIdentifier as String
         private static let textsType = "com.example.ChemNote.texts"
+        private static let cardsType = "com.example.ChemNote.cards"
 
-        private var hasPicked: Bool { picked.map { !$0.strokes.isEmpty || !$0.texts.isEmpty } ?? false }
+        private var hasPicked: Bool { picked.map { !$0.strokes.isEmpty || !$0.texts.isEmpty || !$0.cards.isEmpty } ?? false }
+
+        private var pickedCards: [Card] { (parent.cards ?? []).filter { picked?.cards.contains($0.id) == true } }
 
         private var pickedTexts: [Formula] {
             parent.formulas.filter { picked?.texts.contains($0.id) == true && $0.ink != nil }
@@ -1271,8 +1490,8 @@ struct NoteCanvas: UIViewRepresentable {
         private func pickedHandle(at point: CGPoint) -> Handle? {
             guard hasPicked, let picked else { return nil }
             let resize = hypot(point.x - picked.area.maxX, point.y - picked.area.maxY)
-            // Texts cannot be turned.
-            let turn = picked.texts.isEmpty ? hypot(point.x - picked.area.minX, point.y - picked.area.maxY) : .infinity
+            // Texts and cards cannot be turned.
+            let turn = picked.texts.isEmpty && picked.cards.isEmpty ? hypot(point.x - picked.area.minX, point.y - picked.area.maxY) : .infinity
             // Around a narrow shape both are within reach.
             guard min(resize, turn) <= 22 / layer.transform.a else { return nil }
             return turn < resize ? .turn : .resize
@@ -1289,7 +1508,7 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         /// Marks the strokes at these positions and the texts, without any the captured area, or else nothing.
-        private func pick(_ strokes: [Int], texts: [UUID] = [], capture: CGRect? = nil) {
+        private func pick(_ strokes: [Int], texts: [UUID] = [], cards: [UUID] = [], capture: CGRect? = nil) {
             quote = nil
             picked = nil
             lassoLine.path = nil
@@ -1298,11 +1517,12 @@ struct NoteCanvas: UIViewRepresentable {
             let drawing = canvas.drawing
             var area = strokes.reduce(CGRect.null) { $0.union(drawing.strokes[$1].renderBounds) }
             for text in parent.formulas where texts.contains(text.id) { area = area.union(text.layout?.frame ?? .null) }
+            for card in parent.cards ?? [] where cards.contains(card.id) { area = area.union(card.shown) }
             if !area.isNull {
                 area = area.insetBy(dx: -12, dy: -12)
                 pickedOutline.transform = .identity
                 pickedOutline.frame = area
-                pickedOutline.canTurn = texts.isEmpty
+                pickedOutline.canTurn = texts.isEmpty && cards.isEmpty
                 layer.addSubview(pickedOutline)
             } else if let capture {
                 area = capture
@@ -1310,7 +1530,7 @@ struct NoteCanvas: UIViewRepresentable {
             } else {
                 return
             }
-            picked = (strokes, texts, area, capture ?? area, drawing)
+            picked = (strokes, texts, cards, area, capture ?? area, drawing)
         }
 
         private func showLine(_ path: UIBezierPath) {
@@ -1438,6 +1658,7 @@ struct NoteCanvas: UIViewRepresentable {
                     let format = UIGraphicsImageRendererFormat()
                     format.scale = 2
                     let view = UIImageView(image: UIGraphicsImageRenderer(bounds: picked.area, format: format).image { _ in
+                        pickedCards.forEach { $0.draw(in: $0.shown) }
                         ink.ink(in: picked.area, scale: 2).draw(in: picked.area)
                         pickedTexts.forEach { $0.draw() }
                     })
@@ -1445,6 +1666,11 @@ struct NoteCanvas: UIViewRepresentable {
                     view.layer.zPosition = 3
                     layer.addSubview(view)
                     ghost = view
+                    if !picked.cards.isEmpty { hidePicked() }
+                    let hasShape = ink.strokes.contains(where: \.isShape)
+                    if hasShape || !picked.texts.isEmpty || !picked.cards.isEmpty {
+                        findNeighbors(except: picked.strokes, texts: picked.texts, cards: picked.cards)
+                    }
                 } else {
                     pick([])
                     lassoPoints = [start]
@@ -1471,6 +1697,8 @@ struct NoteCanvas: UIViewRepresentable {
                     transform = CGAffineTransform(translationX: area.minX, y: area.minY)
                         .scaledBy(x: scale, y: scale).translatedBy(x: -area.minX, y: -area.minY)
                 case nil:
+                    let shift = level(area.insetBy(dx: 12, dy: 12).offsetBy(dx: distance.x, dy: distance.y))
+                    distance = CGPoint(x: distance.x + shift.x, y: distance.y + shift.y)
                     // The middle stays on the page, so it can always be grabbed again.
                     distance.x = min(max(distance.x, -area.midX), parent.pageSize.width - area.midX)
                     distance.y = min(max(distance.y, -area.midY), parent.pageSize.height - area.midY)
@@ -1496,19 +1724,22 @@ struct NoteCanvas: UIViewRepresentable {
             guard lasso.state != .began, lasso.state != .changed else { return }
             let (isMoving, points) = (ghost != nil, lassoPoints)
             cornerMark.path = nil
+            hideGuides()
+            if ghost != nil, picked?.cards.isEmpty == false { showPicked() }
             ghost?.removeFromSuperview()
             ghost = nil
             lassoPoints = []
             guard lasso.state == .ended, let canvas = layer.superview as? PKCanvasView else {
-                pick(picked?.strokes ?? [], texts: picked?.texts ?? [], capture: picked?.capture)
+                pick(picked?.strokes ?? [], texts: picked?.texts ?? [], cards: picked?.cards ?? [], capture: picked?.capture)
                 return
             }
             if isMoving, let ink = pickedInk, let rest = inkBesidePicked {
-                var texts = pickedTexts
+                var (texts, cards) = (pickedTexts, pickedCards)
+                for index in cards.indices { cards[index].transform(by: transform, scale: scale) }
                 for index in texts.indices { texts[index].transformText(by: transform, scale: scale) }
                 let moved = grabbedHandle != nil
                     ? PKDrawing(strokes: ink.strokes.map { $0.resized(by: transform) }) : ink.moved(by: transform)
-                add(moved, texts, to: rest)
+                add(moved, texts, cards: cards, to: rest)
             } else if isShaping {
                 pick([])
                 // Smaller than that was a slip.
@@ -1522,12 +1753,52 @@ struct NoteCanvas: UIViewRepresentable {
                 let texts = parent.formulas.filter { text in
                     text.layout.map { shape.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) } == true
                 }
+                let cards = (parent.cards ?? []).filter { shape.contains(CGPoint(x: $0.shown.midX, y: $0.shown.midY)) }.map(\.id)
+                let inside = sheet?.contents(of: cards) ?? (strokes: [], texts: [])
                 pick(
-                    canvas.drawing.strokes(inside: shape), texts: texts.map(\.id),
+                    Set(canvas.drawing.strokes(inside: shape)).union(inside.strokes).sorted(),
+                    texts: Array(Set(texts.map(\.id)).union(inside.texts)), cards: cards,
                     capture: area.width >= 10 && area.height >= 10 ? area : nil)
             }
             // A shape is often adjusted several times. Its menu opens with a tap.
             if let picked, isLassoing { showMenu(at: CGPoint(x: picked.area.midX, y: picked.area.minY)) }
+        }
+
+        /// Takes the picked cards and what is on them off the canvas while their picture is dragged. Nothing of this is saved.
+        private func hidePicked() {
+            guard let canvas = layer.superview as? PKCanvasView, let picked, let rest = inkBesidePicked else { return }
+            var page = Sheet(drawing: rest, formulas: [], cards: parent.cards ?? [])
+            page.remove(picked.cards)
+            canvas.drawing = page.drawing
+            for view in cardLayer.subviews.compactMap({ $0 as? CardView }) where picked.cards.contains(view.card.id) { view.isHidden = true }
+            for id in picked.texts { labels[id]?.isHidden = true }
+        }
+
+        private func showPicked() {
+            guard let canvas = layer.superview as? PKCanvasView, let picked else { return }
+            canvas.drawing = picked.drawing
+            cardLayer.subviews.forEach { $0.isHidden = false }
+            showTexts()
+        }
+
+        /// What only a single card can do.
+        private var cardItems: [UIMenuElement] {
+            guard let card = pickedCards.first, pickedCards.count == 1 else { return [] }
+            if card.graph != nil { return [UIAction(title: "편집") { [weak self] _ in self?.parent.onEditGraph(card) }] }
+            guard card.color != nil else { return [] }
+            let colors = ToolSettings.stickyColors.map { name, color in
+                let image = UIImage(systemName: "square.fill")?.withTintColor(UIColor(Color(hex: color)), renderingMode: .alwaysOriginal)
+                return UIAction(title: name, image: image, state: card.color == color ? .on : .off) { [weak self] _ in
+                    var new = card
+                    new.color = color
+                    self?.replace(new)
+                }
+            }
+            let fold = UIAction(title: card.isFolded ? "펼치기" : "접기") { [weak self] _ in
+                self?.fold(card)
+                self?.pickCard(card.id)
+            }
+            return [fold, UIMenu(title: "색", children: colors)]
         }
 
         private var pickedMenu: UIMenu {
@@ -1537,8 +1808,11 @@ struct NoteCanvas: UIViewRepresentable {
                 }
             }
             func remove() {
-                let texts = pickedTexts.map { ($0.id, nil as Formula?) }
-                if let rest = inkBesidePicked { change(rest, texts: Dictionary(uniqueKeysWithValues: texts)) }
+                guard let rest = inkBesidePicked, let picked else { return }
+                let texts = Set(pickedTexts.map(\.id))
+                var page = Sheet(drawing: rest, formulas: parent.formulas.filter { !texts.contains($0.id) }, cards: parent.cards ?? [])
+                page.remove(picked.cards)
+                change(to: page)
             }
             let captures = [
                 item("캡처 복사") { [weak self] _ in
@@ -1550,20 +1824,22 @@ struct NoteCanvas: UIViewRepresentable {
             let convert = UIMenu(title: "변환", children: [
                 item("화학식") { [weak self] in self?.parent.onConvert($0, .formula) },
                 item("구조식") { [weak self] in self?.parent.onConvert($0, .structure) },
+                item("그래프") { [weak self] in self?.parent.onConvert($0, .graph) },
                 item("문장·단어") { [weak self] in self?.parent.onConvert($0, .sentence) }
             ])
             // Short enough to show everything at once.
             let others: [UIMenuElement] = [
                 UIMenu(title: "캡처", children: captures),
-                item("잘라내기") { [weak self] in self?.copy($0, self?.pickedTexts ?? []); remove() },
-                item("복사") { [weak self] in self?.copy($0, self?.pickedTexts ?? []) },
+                item("잘라내기") { [weak self] in self?.copy($0, self?.pickedTexts ?? [], self?.pickedCards ?? []); remove() },
+                item("복사") { [weak self] in self?.copy($0, self?.pickedTexts ?? [], self?.pickedCards ?? []) },
                 item("복제") { [weak self] ink in
                     guard let self, let all = picked?.drawing else { return }
-                    add(ink, pickedTexts.compactMap(\.copy), movedBy: CGPoint(x: 30, y: 30), to: all)
+                    add(ink, pickedTexts.compactMap(\.copy), cards: pickedCards.map(\.copy), movedBy: CGPoint(x: 30, y: 30), to: all)
                 },
                 item("삭제", .destructive) { _ in remove() }
             ]
-            return UIMenu(children: picked?.strokes.isEmpty == true ? others : [convert] + others)
+            let cards = cardItems
+            return UIMenu(children: !cards.isEmpty ? cards + others : picked?.strokes.isEmpty == true ? others : [convert] + others)
         }
 
         private func shareCapture() {
@@ -1574,7 +1850,7 @@ struct NoteCanvas: UIViewRepresentable {
             layer.window?.rootViewController?.present(sheet, animated: true)
         }
 
-        private func copy(_ ink: PKDrawing, _ texts: [Formula]) {
+        private func copy(_ ink: PKDrawing, _ texts: [Formula], _ cards: [Card] = []) {
             var item: [String: Any] = [Self.inkType: ink.dataRepresentation()]
             let texts = texts.compactMap(\.copy)
             if !texts.isEmpty {
@@ -1582,6 +1858,7 @@ struct NoteCanvas: UIViewRepresentable {
                 // For other apps.
                 item[UTType.utf8PlainText.identifier] = texts.map(\.text).joined(separator: "\n")
             }
+            if !cards.isEmpty { item[Self.cardsType] = try? JSONEncoder().encode(cards.map(\.copy)) }
             UIPasteboard.general.setItems([item])
         }
 
@@ -1603,38 +1880,65 @@ struct NoteCanvas: UIViewRepresentable {
             }
             let texts = UIPasteboard.general.data(forPasteboardType: Self.textsType)
                 .flatMap { try? JSONDecoder().decode([Formula].self, from: $0) } ?? []
-            let area = (ink.strokes.map(\.renderBounds) + texts.compactMap { $0.layout?.frame }).reduce(CGRect.null) { $0.union($1) }
+            let cards = (UIPasteboard.general.data(forPasteboardType: Self.cardsType)
+                .flatMap { try? JSONDecoder().decode([Card].self, from: $0) } ?? [])
+                // The picture may be gone with the note it was copied from.
+                .filter { $0.photo.map { FileManager.default.fileExists(atPath: Card.photoURL($0).path) } ?? true }
+            let places = ink.strokes.map(\.renderBounds) + texts.compactMap { $0.layout?.frame } + cards.map(\.shown)
+            let area = places.reduce(CGRect.null) { $0.union($1) }
             guard !area.isNull else { return }
             // Pasted twice they must still be different texts.
-            add(ink, texts.compactMap(\.copy), movedBy: CGPoint(x: pastePoint.x - area.midX, y: pastePoint.y - area.midY), to: canvas.drawing)
+            add(ink, texts.compactMap(\.copy), cards: cards.map(\.copy), movedBy: CGPoint(x: pastePoint.x - area.midX, y: pastePoint.y - area.midY), to: canvas.drawing)
         }
 
-        private func add(_ ink: PKDrawing, _ texts: [Formula], movedBy distance: CGPoint, to drawing: PKDrawing) {
+        private func add(_ ink: PKDrawing, _ texts: [Formula], cards: [Card] = [], movedBy distance: CGPoint, to drawing: PKDrawing) {
             let transform = CGAffineTransform(translationX: distance.x, y: distance.y)
-            var texts = texts
+            var (texts, cards) = (texts, cards)
             for index in texts.indices { texts[index].transformText(by: transform, scale: 1) }
-            add(ink.moved(by: transform), texts, to: drawing)
+            for index in cards.indices { cards[index].transform(by: transform, scale: 1) }
+            add(ink.moved(by: transform), texts, cards: cards, to: drawing)
         }
 
-        /// Puts the ink on top of the drawing, adds or replaces the texts, and picks both.
-        private func add(_ ink: PKDrawing, _ texts: [Formula], to drawing: PKDrawing) {
+        /// Puts the ink on top of the drawing, adds or replaces the texts and cards, and picks all.
+        private func add(_ ink: PKDrawing, _ texts: [Formula], cards: [Card] = [], to drawing: PKDrawing) {
+            guard cards.isEmpty else {
+                let own = Set(texts.map(\.id))
+                var page = Sheet(drawing: drawing, formulas: parent.formulas.filter { !own.contains($0.id) }, cards: parent.cards ?? [])
+                page.remove(cards.map(\.id))
+                for var card in cards {
+                    // Back on the page already.
+                    (card.inkBelow, card.textsBelow) = (nil, nil)
+                    page.cards.append(card)
+                    page.lay(card.id)
+                }
+                let count = page.drawing.strokes.count
+                page.drawing = page.drawing.appending(ink)
+                page.formulas += texts
+                change(to: page)
+                return pick(Array(count..<count + ink.strokes.count), texts: texts.map(\.id), cards: cards.map(\.id))
+            }
             change(drawing.appending(ink), texts: Dictionary(uniqueKeysWithValues: texts.map { ($0.id, $0 as Formula?) }))
             pick(Array(drawing.strokes.count..<drawing.strokes.count + ink.strokes.count), texts: texts.map(\.id))
         }
 
         /// The canvas only records its own strokes for undo. Of the texts only the changed ones are given, nil removes one.
-        private func change(_ drawing: PKDrawing, texts: [UUID: Formula?] = [:]) {
+        private func change(_ drawing: PKDrawing, texts: [UUID: Formula?] = [:], cards: [Card]? = nil) {
             guard let canvas = layer.superview as? PKCanvasView else { return }
             let old = canvas.drawing
             let oldTexts = Dictionary(uniqueKeysWithValues: texts.keys.map { id in
                 (id, parent.formulas.first { $0.id == id })
             })
+            let oldCards = cards.map { _ in parent.cards ?? [] }
             canvas.undoManager?.registerUndo(withTarget: self) { coordinator in
-                MainActor.assumeIsolated { coordinator.change(old, texts: oldTexts) }
+                MainActor.assumeIsolated { coordinator.change(old, texts: oldTexts, cards: oldCards) }
             }
             pick([])
             canvas.drawing = drawing
             parent.drawing = drawing
+            if let cards {
+                parent.cards = cards
+                showCards()
+            }
             guard !texts.isEmpty else { return }
             var formulas = parent.formulas
             for (id, text) in texts {
@@ -1727,7 +2031,10 @@ struct NoteCanvas: UIViewRepresentable {
 
         @objc private func panned() {
             let distance = pan.translation(in: layer)
-            if pan.state == .began { parent.selected = grabbed?.formula.id }
+            if pan.state == .began {
+                parent.selected = grabbed?.formula.id
+                findNeighbors(except: [], texts: [grabbed?.formula.id].compactMap { $0 }, cards: [])
+            }
             guard let grabbed, let size = grabbed.formula.layout?.frame.size else { return }
             var formula = grabbed.formula
             turnedBy = nil
@@ -1747,6 +2054,10 @@ struct NoteCanvas: UIViewRepresentable {
                 formula.turn(to: turned ?? structure, on: parent.pageSize)
             case nil:
                 formula.moveText(by: CGSize(width: distance.x, height: distance.y), on: parent.pageSize)
+                if let frame = formula.layout?.frame {
+                    let shift = level(frame)
+                    formula.moveText(by: CGSize(width: shift.x, height: shift.y), on: parent.pageSize)
+                }
             }
             switch pan.state {
             case .began, .changed:
@@ -1758,6 +2069,7 @@ struct NoteCanvas: UIViewRepresentable {
                 fallthrough
             default:
                 self.grabbed = nil
+                hideGuides()
                 dragged = nil
                 turnedBy = nil
             }
@@ -1805,6 +2117,8 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         func canvasViewDrawingDidChange(_ canvas: PKCanvasView) {
+            // What is dragged with its card only seems to be gone.
+            if ghost != nil, picked?.cards.isEmpty == false { return }
             parent.drawing = canvas.drawing
             // Undo, or a conversion, may have taken the picked strokes away.
             if let picked, picked.drawing != canvas.drawing { pick([]) }

@@ -4,7 +4,7 @@ import PencilKit
 /// The chosen writing tool. Kept for the next note and the next launch.
 struct ToolSettings: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case read, pen, highlighter, eraser, lasso, shape, structure, text, tape, select
+        case read, pen, highlighter, eraser, lasso, shape, structure, text, tape, select, sticky
 
         var name: String {
             switch self {
@@ -18,6 +18,7 @@ struct ToolSettings: Codable, Equatable {
             case .text: "텍스트"
             case .tape: "가림 테이프"
             case .select: "스캔 글자 선택"
+            case .sticky: "포스트잇"
             }
         }
 
@@ -30,8 +31,10 @@ struct ToolSettings: Codable, Equatable {
             case .shape: "square.on.circle"
             case .structure: "hexagon"
             case .text: "character.cursor.ibeam"
-            case .tape: "eye.slash"
+            // Has a drawing of its own, `TapeIcon`.
+            case .tape: ""
             case .select: "text.viewfinder"
+            case .sticky: "note.text"
             }
         }
 
@@ -68,8 +71,15 @@ struct ToolSettings: Codable, Equatable {
     /// In points of the page.
     var eraserWidths = [17.0, 24, 60]
     var erasesStrokes = true
+    /// Then whole strokes of the highlighter.
+    var erasesHighlighterOnly = false
     var lassoIsRectangle = false
     var shape = ShapeKind.hexagon
+    var stickyColor = 0xFAE16B
+    static let stickyColors: [(name: String, color: Int)] = [
+        ("노랑", 0xFAE16B), ("주황", 0xFFC58A), ("분홍", 0xFFA3A8), ("초록", 0x9BEB86), ("민트", 0x9FE8E0),
+        ("하늘", 0xBFDFFF), ("보라", 0xDCCBFA), ("회색", 0xD9D9D6), ("하양", 0xFFFFFF)
+    ]
 
     /// The chosen one of `pens`. Choosing one also makes it the current tool.
     var pen: PKInk.InkType {
@@ -134,9 +144,9 @@ struct ToolSettings: Codable, Equatable {
         switch kind {
         case .pen, .highlighter: inkingTool
         // As wide as its mark, however the Pencil is held. The canvas does not erase whole strokes, because it knows no width for that.
-        case .eraser: erasesStrokes ? PKEraserTool(.vector) : PKEraserTool(.fixedWidthBitmap, width: points)
+        case .eraser: erasesStrokes || erasesHighlighterOnly ? PKEraserTool(.vector) : PKEraserTool(.fixedWidthBitmap, width: points)
         // The canvas does not draw with these.
-        case .read, .lasso, .shape, .structure, .text, .tape, .select: PKLassoTool()
+        case .read, .lasso, .shape, .structure, .text, .tape, .select, .sticky: PKLassoTool()
         }
     }
 
@@ -257,13 +267,13 @@ struct ToolBar<Leading: View, Trailing: View>: View {
 
     private var bar: some View {
         HStack(spacing: 4) {
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 leading
                 toolButton(.read)
                 if isPDF { toolButton(.select) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 button("펜", isOn: isWriting, group: "tool") { choosePen() } label: {
                     VStack(spacing: 2) {
                         PenIcon(type: settings.pen, color: inkColor)
@@ -271,9 +281,9 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                         Capsule().fill(inkColor).stroke(.white.opacity(0.6), lineWidth: 0.5).frame(width: 18, height: 4)
                     }
                 }
-                ForEach([ToolSettings.Kind.eraser, .lasso, .text, .shape, .structure, .tape], id: \.self) { toolButton($0) }
+                ForEach([ToolSettings.Kind.eraser, .lasso, .text, .shape, .structure, .tape, .sticky], id: \.self) { toolButton($0) }
             }
-            HStack(spacing: 4) { trailing }
+            HStack(spacing: 2) { trailing }
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .buttonStyle(BarButtonStyle())
@@ -324,9 +334,16 @@ struct ToolBar<Leading: View, Trailing: View>: View {
             separator
             hint("누르면 \(settings.shape.name) 도형이 놓이고, 끌면 원하는 크기로 그려집니다. 도형 버튼을 한 번 더 누르면 종류를 고릅니다.")
         case .eraser:
-            Picker("지우개 방식", selection: $settings.erasesStrokes) {
-                Text("획 단위").tag(true)
-                Text("문지른 만큼").tag(false)
+            Picker("지우개 방식", selection: Binding(
+                get: { settings.erasesHighlighterOnly ? 2 : settings.erasesStrokes ? 0 : 1 },
+                set: {
+                    settings.erasesHighlighterOnly = $0 == 2
+                    if $0 != 2 { settings.erasesStrokes = $0 == 0 }
+                }
+            )) {
+                Text("획 단위").tag(0)
+                Text("문지른 만큼").tag(1)
+                Text("형광펜만").tag(2)
             }
             .pickerStyle(.segmented)
             .fixedSize()
@@ -341,7 +358,25 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         case .tape:
             Button("모두 가리기") { hideTapes(true) }.disabled(tapes?.contains { !$0.isHiding } != true)
             Button("모두 보기") { hideTapes(false) }.disabled(tapes?.contains(where: \.isHiding) != true)
-            hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 누르면 떼어집니다.")
+            hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 문지르면 떼어집니다.")
+        case .sticky:
+            ForEach(ToolSettings.stickyColors, id: \.color) { name, color in
+                let isOn = settings.stickyColor == color
+                Button { settings.stickyColor = color } label: {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(hex: color))
+                        .frame(width: 24, height: 24)
+                        .padding(5)
+                        .background(isOn ? Color.white.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("포스트잇 \(name)")
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+            separator
+            hint("누른 곳에 붙습니다.")
         }
     }
 
@@ -362,7 +397,11 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         return button(kind.name, isOn: isOn, group: "tool") {
             if isOn, kind.hasOptions { showingOptions = true } else { settings.kind = kind }
         } label: {
-            Image(systemName: kind == .lasso && settings.lassoIsRectangle ? "rectangle.dashed" : kind.icon)
+            if kind == .tape {
+                TapeIcon()
+            } else {
+                Image(systemName: kind == .lasso && settings.lassoIsRectangle ? "rectangle.dashed" : kind.icon)
+            }
         }
         .accessibilityHint(isOn && kind.hasOptions ? "한 번 더 누르면 종류를 고릅니다" : "")
         .popover(isPresented: Binding(get: { showingOptions && isOn }, set: { showingOptions = $0 })) {
@@ -566,6 +605,35 @@ private struct OptionsBox: ViewModifier {
             .background(Color.night, in: Capsule())
             .environment(\.colorScheme, .dark)
             .tint(.starlight)
+    }
+}
+
+/// A strip of tape with torn ends over two lines of writing, in the lines of the symbols beside it.
+struct TapeIcon: View {
+    var body: some View {
+        Canvas { context, _ in
+            let style = StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+            var writing = Path()
+            for (y, from, to) in [(4.5, 3.0, 17.0), (19.5, 7.0, 21.0)] {
+                writing.move(to: CGPoint(x: from, y: y))
+                writing.addLine(to: CGPoint(x: to, y: y))
+            }
+            context.stroke(writing, with: .color(.primary), style: style)
+            var strip = context
+            strip.translateBy(x: 12, y: 12)
+            strip.rotate(by: .degrees(-14))
+            let corners: [(Double, Double)] = [
+                (-10.5, -4), (10.5, -4), (9, -2), (10.5, 0), (9, 2), (10.5, 4),
+                (-10.5, 4), (-9, 2), (-10.5, 0), (-9, -2)
+            ]
+            let tape = Path {
+                $0.addLines(corners.map { CGPoint(x: $0.0, y: $0.1) })
+                $0.closeSubpath()
+            }
+            strip.fill(tape, with: .color(Color(uiColor: Tape.color)))
+            strip.stroke(tape, with: .color(.primary), style: style)
+        }
+        .frame(width: 24, height: 24)
     }
 }
 

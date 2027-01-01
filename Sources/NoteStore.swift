@@ -202,6 +202,135 @@ struct Tape: Codable, Equatable, Identifiable {
     var isHiding = true
 }
 
+/// A graph of functions of x.
+struct Graph: Codable, Equatable {
+    /// One function per line, as the user wrote it.
+    var formulas: String
+    var minX = -5.0
+    var maxX = 5.0
+    var minY = -5.0
+    var maxY = 5.0
+}
+
+/// A sticky note, a picture or a graph. It lies on the paper, below everything that is written.
+struct Card: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var frame: CGRect
+    /// Of a sticky note.
+    var color: Int?
+    /// Names the file of a picture, which copies share.
+    var photo: UUID?
+    var graph: Graph?
+    /// What was written on a folded sticky note. Nil while it is open.
+    var ink: PKDrawing?
+    var texts: [Formula]?
+    /// What it covers on the page. Kept apart, because all other ink is above the cards.
+    var inkBelow: PKDrawing?
+    var textsBelow: [Formula]?
+
+    static let foldedSize: CGFloat = 44
+
+    var isFolded: Bool { ink != nil }
+
+    /// What can be seen of it. Folded it is a small square in its corner.
+    var shown: CGRect {
+        isFolded ? CGRect(origin: frame.origin, size: CGSize(width: Self.foldedSize, height: Self.foldedSize)) : frame
+    }
+
+    /// With what was folded into it and what is below it.
+    mutating func transform(by transform: CGAffineTransform, scale: CGFloat) {
+        frame = frame.applying(transform)
+        ink = ink?.moved(by: transform)
+        inkBelow = inkBelow?.moved(by: transform)
+        for index in (texts ?? []).indices { texts?[index].transformText(by: transform, scale: scale) }
+        for index in (textsBelow ?? []).indices { textsBelow?[index].transformText(by: transform, scale: scale) }
+    }
+
+    /// One of its own, with new texts in it when it is folded.
+    var copy: Card {
+        Card(frame: frame, color: color, photo: photo, graph: graph, ink: ink, texts: texts?.compactMap(\.copy))
+    }
+
+    /// Outside of the notes, like their PDFs.
+    static func photoURL(_ id: UUID) -> URL { .documentsDirectory.appending(path: "\(id.uuidString).photo") }
+}
+
+/// What is on the pages, with the cards that carry some of it and cover some of it.
+struct Sheet {
+    var drawing: PKDrawing
+    var formulas: [Formula]
+    var cards: [Card]
+
+    /// What was written on these cards: the positions of the strokes, and the texts.
+    func contents(of ids: [UUID]) -> (strokes: [Int], texts: [UUID]) {
+        func isOn(_ area: CGRect) -> Bool {
+            let middle = CGPoint(x: area.midX, y: area.midY)
+            // Only the topmost card at that place.
+            return cards.last { !$0.isFolded && $0.frame.contains(middle) }.map { ids.contains($0.id) } == true
+        }
+        let strokes = drawing.strokes
+        return (
+            strokes.indices.filter { isOn(strokes[$0].renderBounds) },
+            formulas.filter { $0.layout.map { isOn($0.frame) } == true }.map(\.id))
+    }
+
+    /// Brings back what the card covers, before it is moved, folded or removed.
+    mutating func lift(_ id: UUID) {
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+        // Below everything that was written later.
+        if let ink = cards[index].inkBelow { drawing = ink.appending(drawing) }
+        formulas = (cards[index].textsBelow ?? []) + formulas
+        (cards[index].inkBelow, cards[index].textsBelow) = (nil, nil)
+    }
+
+    /// Puts the card on everything that is at its place now.
+    mutating func lay(_ id: UUID) {
+        guard let index = cards.firstIndex(where: { $0.id == id }), !cards[index].isFolded else { return }
+        let frame = cards[index].frame
+        let isCovered = drawing.strokes.map { stroke in
+            stroke.renderBounds.intersects(frame) && stroke.path.interpolatedPoints(by: .distance(5)).contains {
+                frame.contains($0.location.applying(stroke.transform))
+            }
+        }
+        if isCovered.contains(true) {
+            let strokes = Array(zip(drawing.strokes, isCovered))
+            cards[index].inkBelow = PKDrawing(strokes: strokes.filter(\.1).map(\.0))
+            drawing = PKDrawing(strokes: strokes.filter { !$0.1 }.map(\.0))
+        }
+        let texts = formulas.filter { $0.layout.map { frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) } == true }
+        if !texts.isEmpty {
+            cards[index].textsBelow = texts
+            formulas.removeAll { text in texts.contains { $0.id == text.id } }
+        }
+    }
+
+    /// Folds a sticky note with what is written on it, or opens it again.
+    mutating func fold(_ id: UUID) {
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+        if let ink = cards[index].ink {
+            let texts = cards[index].texts ?? []
+            (cards[index].ink, cards[index].texts) = (nil, nil)
+            lay(id)
+            drawing = drawing.appending(ink)
+            formulas += texts
+        } else {
+            let (strokes, texts) = contents(of: [id])
+            let isOwn = Set(strokes)
+            cards[index].ink = PKDrawing(strokes: strokes.map { drawing.strokes[$0] })
+            cards[index].texts = formulas.filter { texts.contains($0.id) }
+            drawing = PKDrawing(strokes: drawing.strokes.enumerated().filter { !isOwn.contains($0.offset) }.map(\.element))
+            formulas.removeAll { texts.contains($0.id) }
+            lift(id)
+        }
+    }
+
+    /// Takes the cards off, and gives back what they covered.
+    mutating func remove(_ ids: [UUID]) {
+        ids.forEach { lift($0) }
+        cards.removeAll { ids.contains($0.id) }
+    }
+}
+
 /// The single long page of notes made before there were pages.
 let notePageSize = CGSize(width: 1400, height: 4000)
 
@@ -224,6 +353,8 @@ struct Note: Codable, Equatable, Identifiable {
     var folder: UUID?
     /// Nil in notes made before there were tapes.
     var tapes: [Tape]?
+    /// Nil in notes made before there were sticky notes, pictures and graphs.
+    var cards: [Card]?
 
     var size: CGSize {
         if let pdfSize { return pdfSize }
@@ -286,6 +417,11 @@ struct Note: Codable, Equatable, Identifiable {
             tape.frame.origin.y += shifts[page(at: tape.frame.midY)]
             return tape
         }
+        cards = cards?.filter { kept.contains(page(at: $0.shown.midY)) }.map { card in
+            var card = card
+            card.transform(by: down(shifts[page(at: card.shown.midY)]), scale: 1)
+            return card
+        }
         if pdfSize != nil {
             let old = pdfOrder ?? Array(frames.indices)
             pdfOrder = order.map { old[$0] }
@@ -325,6 +461,7 @@ struct Note: Codable, Equatable, Identifiable {
         return !drawing.strokes.contains { $0.renderBounds.intersects(frame) }
             && !formulas.contains { $0.layout?.frame.intersects(frame) == true || $0.area?.intersects(frame) == true }
             && !(tapes ?? []).contains { $0.frame.intersects(frame) }
+            && !(cards ?? []).contains { $0.shown.intersects(frame) }
     }
 
     /// Only an empty page can be removed, so nothing written is lost.
@@ -402,6 +539,8 @@ final class NoteStore {
             }
         }
         notes.sort { $0.created > $1.created }
+        // A note that could not be read may still need its pictures.
+        if error == nil { removeUnusedPhotos() }
         // Without this file every note is shown outside of the folders.
         if let data = try? Data(contentsOf: Self.foldersURL) {
             do {
@@ -409,6 +548,15 @@ final class NoteStore {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+
+    /// A picture that is taken off a page keeps its file until now, because undo can bring it back.
+    private func removeUnusedPhotos() {
+        let used = Set(notes.flatMap { $0.cards ?? [] }.compactMap(\.photo).map { Card.photoURL($0).lastPathComponent })
+        let files = (try? FileManager.default.contentsOfDirectory(at: .documentsDirectory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "photo" && !used.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 
