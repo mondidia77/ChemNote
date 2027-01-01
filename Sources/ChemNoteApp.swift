@@ -12,7 +12,14 @@ struct ChemNoteApp: App {
 
 struct NoteList: View {
     @State private var store = NoteStore()
+    /// The ids of the notes with a tab, separated by commas.
+    @AppStorage("tabs") private var tabIDs = ""
+    /// The note of the chosen tab, or nil for the list.
     @State private var open: UUID?
+    /// What each tab shows, until the app is closed.
+    @State private var refs: [UUID: CanvasRef] = [:]
+    /// Whether the open note was chosen among search results.
+    @State private var opensFound = false
     @State private var folder: UUID?
     @State private var deleting: Note?
     @State private var renaming: Note?
@@ -29,25 +36,69 @@ struct NoteList: View {
     @State private var unread = 0
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            TabStrip(tabs: tabs, open: open, onHome: { show(nil) }, onOpen: { show($0) }, onClose: close, onRename: rename)
             // Not pushed, because swiping back would get in the way of drawing.
             if let note = store.notes.first(where: { $0.id == open }) {
-                NavigationStack {
-                    NoteEditor(note: store.binding(for: note), find: matches.contains(note.id) ? query : "")
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("노트 목록", systemImage: "chevron.left") { open = nil }
-                            }
-                        }
-                }
-                .id(note.id)
+                NoteEditor(note: store.binding(for: note), find: opensFound ? query : "", ref: refs[note.id] ?? CanvasRef())
+                    .id(note.id)
             } else {
                 NavigationStack { libraryWithAlerts }
             }
         }
+        .background {
+            // One sky behind the clock, the tabs and the tools.
+            GeometryReader { area in
+                NightSky()
+                    .frame(height: area.safeAreaInsets.top + TabStrip.height + toolBarHeight)
+                    .offset(y: -area.safeAreaInsets.top)
+            }
+        }
+        .background(LightStatusBar())
+        .alert("이름 변경", isPresented: .isPresent($renaming), presenting: renaming) { note in
+            TextField("이름", text: $newTitle)
+            Button("저장") { store.binding(for: note).wrappedValue.title = newTitle }
+            Button("취소", role: .cancel) {}
+        }
         .alert("파일 오류", isPresented: .isPresent($store.error), presenting: store.error) { _ in
             Button("확인") {}
         } message: { Text($0) }
+    }
+
+    /// Without the notes that were deleted.
+    private var tabs: [Note] {
+        tabIDs.split(separator: ",").compactMap { id in store.notes.first { $0.id.uuidString == id } }
+    }
+
+    private func setTabs(_ notes: [UUID]) { tabIDs = notes.map(\.uuidString).joined(separator: ",") }
+
+    /// Shows a note in its tab, which is added when it has none, or the list.
+    private func show(_ note: UUID?, found: Bool = false) {
+        guard note != open else { return }
+        if let open { refs[open]?.rememberPlace() }
+        if let note {
+            let ids = tabs.map(\.id)
+            if !ids.contains(note) { setTabs(ids + [note]) }
+            if refs[note] == nil { refs[note] = CanvasRef() }
+        }
+        opensFound = found
+        open = note
+    }
+
+    /// Closes only the tab. The note to the right is shown then, or else the one to the left.
+    private func close(_ note: UUID) {
+        let ids = tabs.map(\.id)
+        let rest = ids.filter { $0 != note }
+        if note == open {
+            show(rest.isEmpty ? nil : rest[min(ids.firstIndex(of: note) ?? 0, rest.count - 1)])
+        }
+        refs[note] = nil
+        setTabs(rest)
+    }
+
+    private func rename(_ note: Note) {
+        newTitle = note.title
+        renaming = note
     }
 
     private var cards: some View {
@@ -90,7 +141,7 @@ struct NoteList: View {
             Button("PDF 불러오기", systemImage: "doc.badge.plus") { importing = true }
             Menu("새 노트", systemImage: "square.and.pencil") {
                 ForEach(Paper.allCases, id: \.self) { paper in
-                    Button(paper.name) { open = store.add(paper, in: folder) }
+                    Button(paper.name) { show(store.add(paper, in: folder)) }
                 }
             }
         }
@@ -105,7 +156,7 @@ struct NoteList: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
                 switch result {
                 case .success(let file):
-                    if let id = store.importPDF(file, in: folder) { open = id }
+                    if let id = store.importPDF(file, in: folder) { show(id) }
                 case .failure(let failure):
                     store.error = failure.localizedDescription
                 }
@@ -140,11 +191,6 @@ struct NoteList: View {
             } message: { _ in
                 Text("삭제한 노트는 되돌릴 수 없습니다.")
             }
-            .alert("이름 변경", isPresented: .isPresent($renaming), presenting: renaming) { note in
-                TextField("이름", text: $newTitle)
-                Button("저장") { store.binding(for: note).wrappedValue.title = newTitle }
-                Button("취소", role: .cancel) {}
-            }
             .alert("폴더 이름", isPresented: .isPresent($namingFolder), presenting: namingFolder) { folder in
                 TextField("이름", text: $newTitle)
                 Button("저장") {
@@ -162,7 +208,7 @@ struct NoteList: View {
     }
 
     private func noteCard(_ note: Note) -> some View {
-        Button { open = note.id } label: {
+        Button { show(note.id, found: matches.contains(note.id)) } label: {
             VStack(spacing: 6) {
                 PageThumbnail(thumbnails: Thumbnails(note: note), page: 0).frame(height: 220)
                 Text(note.title.isEmpty ? "제목 없음" : note.title).lineLimit(1)
@@ -175,10 +221,7 @@ struct NoteList: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("note")
         .contextMenu {
-            Button("이름 변경", systemImage: "pencil") {
-                newTitle = note.title
-                renaming = note
-            }
+            Button("이름 변경", systemImage: "pencil") { rename(note) }
             if !store.folders.isEmpty {
                 Menu("폴더로 이동", systemImage: "folder") {
                     if folder != nil { Button("폴더 밖으로") { move(note, to: nil) } }

@@ -466,6 +466,7 @@ final class TouchTests: XCTestCase {
         app.buttons["실행 취소"].tap()
         shoot("s4 undone")
 
+        pen.tap()
         app.buttons["가림 테이프"].tap()
         let (hide, show) = (app.buttons["모두 가리기"].firstMatch, app.buttons["모두 보기"].firstMatch)
         XCTAssertFalse(show.isEnabled)
@@ -480,6 +481,7 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(show.isEnabled)
         app.buttons["지우개"].tap()
         point(150, 130).tap()
+        pen.tap()
         app.buttons["가림 테이프"].tap()
         XCTAssertFalse(show.isEnabled)
         XCTAssertFalse(hide.isEnabled)
@@ -529,28 +531,31 @@ final class TouchTests: XCTestCase {
         if !pen.isSelected { pen.tap() }
         point(100, 200).press(forDuration: 0.05, thenDragTo: point(400, 200))
         shoot("n1 lined")
-        func menu(_ item: String) {
-            app.buttons["페이지"].firstMatch.tap()
+        func menu(_ item: String, in name: String = "더 보기") {
+            app.buttons[name].firstMatch.tap()
             XCTAssertTrue(app.buttons[item].firstMatch.waitForExistence(timeout: 5))
             app.buttons[item].firstMatch.tap()
         }
-        menu("맨 끝에 빈 페이지 추가")
+        menu("맨 끝에 빈 페이지 추가", in: "페이지 추가")
         shoot("n2 second page")
         point(100, 300).press(forDuration: 0.05, thenDragTo: point(400, 300))
         menu("모눈")
         shoot("n3 grid, ink on the second page")
         page.pinch(withScale: 2, velocity: 2)
         shoot("n4 zoomed")
-        app.buttons["페이지"].firstMatch.tap()
+        app.buttons["페이지 추가"].firstMatch.tap()
         let remove = app.buttons["빈 마지막 페이지 삭제"].firstMatch
         XCTAssertFalse(remove.isEnabled)
         app.buttons["맨 끝에 빈 페이지 추가"].firstMatch.tap()
-        app.buttons["페이지"].firstMatch.tap()
+        app.buttons["페이지 추가"].firstMatch.tap()
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         XCTAssertTrue(remove.isEnabled)
 
         // The empty third page is moved to the front, so the last one is not empty any more.
-        app.buttons["페이지 미리보기"].firstMatch.tap()
+        // The first tap only closes the menu.
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        sleep(1)
+        app.buttons["페이지 목차"].firstMatch.tap()
         let third = app.buttons["3페이지"].firstMatch
         XCTAssertTrue(third.waitForExistence(timeout: 5))
         shoot("o1 pages")
@@ -561,10 +566,13 @@ final class TouchTests: XCTestCase {
         shoot("o2 arranged")
         app.buttons["2페이지"].firstMatch.tap()
         shoot("o3 opened the second page")
-        app.buttons["페이지"].firstMatch.tap()
+        app.buttons["페이지 추가"].firstMatch.tap()
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         XCTAssertFalse(remove.isEnabled)
-        app.buttons["페이지 미리보기"].firstMatch.tap()
+        // The first tap only closes the menu.
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        sleep(1)
+        app.buttons["페이지 목차"].firstMatch.tap()
         app.buttons["완료"].firstMatch.tap()
 
         app.buttons["노트 목록"].firstMatch.tap()
@@ -615,8 +623,8 @@ final class TouchTests: XCTestCase {
             middle.withOffset(CGVector(dx: -x / 2, dy: -y / 2)).press(
                 forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: x / 2, dy: y / 2)), withVelocity: .default, thenHoldForDuration: 0.3)
         }
-        func menu(_ item: String) {
-            app.buttons["페이지"].firstMatch.tap()
+        func menu(_ item: String, in name: String = "더 보기") {
+            app.buttons[name].firstMatch.tap()
             XCTAssertTrue(app.buttons[item].firstMatch.waitForExistence(timeout: 5), item)
             app.buttons[item].firstMatch.tap()
         }
@@ -668,7 +676,7 @@ final class TouchTests: XCTestCase {
         drag(500, 0)
         count += 1
         expect("1 / \(count)")
-        menu("이 페이지 뒤에 빈 페이지 추가")
+        menu("이 페이지 뒤에 빈 페이지 추가", in: "페이지 추가")
         expect("2 / \(count + 1)")
         shoot("y4 added in between")
         for number in 3...(count + 1) {
@@ -736,7 +744,7 @@ final class TouchTests: XCTestCase {
         drag(450)
         expect("1 / 4")
         shoot("w1 page before the PDF")
-        app.buttons["페이지"].firstMatch.tap()
+        app.buttons["페이지 추가"].firstMatch.tap()
         app.buttons["이 페이지 뒤에 빈 페이지 추가"].firstMatch.tap()
         expect("2 / 5")
 
@@ -1299,7 +1307,7 @@ final class TouchTests: XCTestCase {
         shoot("c pinched")
         let pinched = percent()
         XCTAssertGreaterThan(pinched, fitted + 20)
-        app.buttons["확대/축소"].firstMatch.tap()
+        app.buttons["더 보기"].firstMatch.tap()
         app.buttons["확대"].firstMatch.tap()
         sleep(1)
         shoot("c zoomed further")
@@ -1314,7 +1322,7 @@ final class TouchTests: XCTestCase {
         sleep(1)
         shoot("v5 canvas again")
         XCTAssertLessThan(abs(percent() - before), 4)
-        app.buttons["확대/축소"].firstMatch.tap()
+        app.buttons["더 보기"].firstMatch.tap()
         app.buttons["너비에 맞추기"].tap()
         sleep(1)
         XCTAssertEqual(percent(), fitted)
@@ -1361,14 +1369,116 @@ final class TouchTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         sleep(2)
         shoot("g portrait")
+    }
+
+    func testOpensNotesInTabs() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note(title: "First")), as: UTF8.self)
+        app.launchArguments = ["-flipsPages", "<true/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let tabs = app.buttons.matching(identifier: "tab")
+        let close = app.buttons.matching(NSPredicate(format: "label == '탭 닫기'"))
+        app.buttons["note"].firstMatch.tap()
+        XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(tabs.count, 1)
+        app.buttons["노트 목록"].firstMatch.tap()
+        shoot("t1 list with a tab")
+        app.buttons["새 노트"].firstMatch.tap()
+        app.buttons["줄 노트"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["1 / 1"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(tabs.count, 2)
+        XCTAssertTrue(tabs.element(boundBy: 1).isSelected)
+        app.buttons["페이지 추가"].firstMatch.tap()
+        app.buttons["맨 끝에 빈 페이지 추가"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["2 / 2"].firstMatch.waitForExistence(timeout: 5))
+        shoot("t2 two tabs")
+
+        // Each tab keeps its tool and its page.
+        app.buttons["지우개"].firstMatch.tap()
+        tabs.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["2 / 2"].firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["펜"].firstMatch.tap()
+        shoot("t3 first tab")
+        tabs.element(boundBy: 1).tap()
+        XCTAssertTrue(app.buttons["2 / 2"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["지우개"].firstMatch.isSelected)
+
+        // The chosen tab again renames the note.
+        tabs.element(boundBy: 1).tap()
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("Second")
+        app.alerts.buttons["저장"].tap()
+        XCTAssertTrue(tabs.element(boundBy: 1).label.contains("Second") || app.buttons["Second"].waitForExistence(timeout: 5))
+
+        // Closing a tab keeps the note, and shows the other one.
+        close.element(boundBy: 1).tap()
+        XCTAssertTrue(app.buttons["2 / 2"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(tabs.count, 1)
+        XCTAssertTrue(tabs.firstMatch.isSelected)
+        close.firstMatch.tap()
+        XCTAssertTrue(app.buttons["note"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(tabs.count, 0)
+        XCTAssertGreaterThan(app.buttons.matching(identifier: "note").count, 1)
+    }
+
+    func testAddsAndRemovesOwnColors() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(Note(title: "Colors")), as: UTF8.self)
+        // A picked color, with more shortcuts than fit beside each other in portrait.
+        let colors = [0, 0xE5202B] + (1...9).map { $0 * 0x1A0F13 }
+        let tools = try JSONSerialization.data(withJSONObject: ["penColors": colors, "penColor": 0x8040C0, "kind": "pen"])
+        app.launchArguments = ["-tools", "<" + tools.map { String(format: "%02x", $0) }.joined() + ">"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        app.buttons["note"].firstMatch.tap()
+        let (add, own) = (app.buttons["바로가기에 추가"].firstMatch, app.buttons["내 색 8040C0"].firstMatch)
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        XCTAssertFalse(own.exists)
+        shoot("c1 picked color")
+        add.tap()
+        XCTAssertTrue(own.waitForExistence(timeout: 5))
+        XCTAssertTrue(own.isSelected)
+        XCTAssertFalse(add.exists)
+        shoot("c2 shortcut")
+        let black = app.buttons["검정"].firstMatch
+        black.tap()
+        XCTAssertTrue(black.isSelected)
+        own.tap()
+        own.tap()
+        let remove = app.buttons["바로가기에서 삭제"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        shoot("c3 remove")
+        remove.tap()
+        XCTAssertTrue(own.waitForNonExistence(timeout: 5))
 
         // Only what is beside the tools scrolls.
-        let (tape, black) = (app.buttons["가림 테이프"].firstMatch, app.buttons["검정"].firstMatch)
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        shoot("c4 portrait")
+        let tape = app.buttons["가림 테이프"].firstMatch
         let (tapeX, blackX) = (tape.frame.minX, black.frame.minX)
         let red = app.buttons["빨강"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         red.press(forDuration: 0.05, thenDragTo: red.withOffset(CGVector(dx: -150, dy: 0)))
         sleep(1)
-        shoot("h scrolled")
+        shoot("c5 scrolled")
         XCTAssertEqual(tape.frame.minX, tapeX, accuracy: 1)
         XCTAssertLessThan(black.frame.minX, blackX - 40)
     }

@@ -7,6 +7,14 @@ final class CanvasRef {
     weak var view: PageCanvas?
     /// Shown instead of the canvas while reading.
     weak var reader: PDFReader.Coordinator?
+    /// What the tab of the note showed when another one was chosen.
+    private(set) var place: (corner: CGPoint, zoom: CGFloat)?
+    var kind: ToolSettings.Kind?
+
+    func rememberPlace() {
+        reader?.moveCanvas()
+        if let view, view.bounds.width > 0 { place = (view.corner, view.zoomScale) }
+    }
 }
 
 /// A canvas that can be zoomed out until the page fits its width.
@@ -15,6 +23,8 @@ final class PageCanvas: PKCanvasView {
     /// Whether a note opens with its full width visible instead of at 100%.
     var opensFitted = false
     private var fit: CGFloat?
+    /// Called once the size is known, which the place shown depends on.
+    var onFirstFit: () -> Void = {}
     /// The point of the page between the two fingers when the pinch began.
     private var pinched = CGPoint.zero
     /// The places of the pages in the note.
@@ -145,6 +155,14 @@ final class PageCanvas: PKCanvasView {
         guard isFirst else { return }
         contentOffset = .zero
         pinchGestureRecognizer?.addTarget(self, action: #selector(pinch))
+        onFirstFit()
+    }
+
+    /// The point of the note in the top left corner. The margin above a turned page would belong to the page before it.
+    var corner: CGPoint {
+        var point = pagePoint(at: .zero)
+        if flips, frames.indices.contains(page) { point.y = max(point.y, frames[page].minY) }
+        return point
     }
 
     /// Zooms around the middle of the visible part.
@@ -342,6 +360,12 @@ struct NoteCanvas: UIViewRepresentable {
         canvas.accessibilityIdentifier = "page"
         canvas.alwaysBounceVertical = onAddPage != nil
         canvas.onPage = onPage
+        canvas.onFirstFit = { [weak canvas, ref] in
+            guard let place = ref.place else { return }
+            canvas?.show(place.corner, zoom: place.zoom)
+            // Not during the layout of the canvas.
+            DispatchQueue.main.async { ref.reader?.followCanvas() }
+        }
         ref.view = canvas
         context.coordinator.showPages(on: canvas)
         context.coordinator.addTextLayer(to: canvas)

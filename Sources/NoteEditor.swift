@@ -10,7 +10,7 @@ struct NoteEditor: View {
     @State private var tools: ToolSettings
     /// The tool to return to when the Pencil is double-tapped while erasing.
     @State private var toolBeforeEraser = ToolSettings.Kind.pen
-    @State private var ref = CanvasRef()
+    @State private var ref: CanvasRef
     @State private var selected: UUID?
     @State private var pickingFont: Formula?
     @State private var busy = false
@@ -34,9 +34,10 @@ struct NoteEditor: View {
     @State private var outlineEntries: [OutlineEntry] = []
     @State private var showingOutline = false
 
-    /// Opens with these words marked on the page, unless they are empty.
-    init(note: Binding<Note>, find words: String = "") {
+    /// Opens with these words marked on the page, unless they are empty. A `ref` that was used before brings back its place.
+    init(note: Binding<Note>, find words: String = "", ref: CanvasRef = CanvasRef()) {
         _note = note
+        _ref = State(initialValue: ref)
         _words = State(initialValue: words)
         _finding = State(initialValue: !words.isEmpty)
         // A PDF opens for reading, other notes for writing.
@@ -46,6 +47,7 @@ struct NoteEditor: View {
         } else if [.read, .select].contains(tools.kind) {
             tools.kind = .pen
         }
+        if let kind = ref.kind { tools.kind = kind }
         _tools = State(initialValue: tools)
     }
 
@@ -106,7 +108,12 @@ struct NoteEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ToolBar(settings: $tools, ref: ref, isPDF: note.pdfSize != nil, tapes: $note.tapes)
+            ToolBar(settings: $tools, ref: ref, isPDF: note.pdfSize != nil, tapes: $note.tapes) {
+                Button { showingPages = true } label: { barLabel("페이지 목차", "sidebar.left") }
+                Button { finding = true } label: { barLabel("찾기", "magnifyingglass") }
+            } trailing: {
+                noteButtons
+            }
             if finding {
                 FindBar(note: note, words: $words, found: $found, current: $currentFound, onShow: show) {
                     finding = false
@@ -116,56 +123,7 @@ struct NoteEditor: View {
             pages
             if note.formulas.contains(where: { $0.ink == nil }) { formulaList }
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                TextField("제목", text: $note.title)
-                    .multilineTextAlignment(.center)
-                    .frame(width: 260)
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if let formula = note.formulas.first(where: { $0.id == selected && $0.ink != nil }) {
-                    styleMenu(for: formula)
-                }
-                if busy || isReadingPDF {
-                    ProgressView().accessibilityLabel(busy ? "변환 중" : "PDF 글자 읽는 중")
-                }
-                Button("찾기", systemImage: "magnifyingglass") { finding = true }
-                Button("페이지 목차", systemImage: "list.bullet.rectangle") { showingPages = true }
-                Menu("페이지", systemImage: "doc.badge.gearshape") {
-                    Button("페이지 미리보기", systemImage: "square.grid.2x2") { showingPages = true }
-                    if !outlineEntries.isEmpty {
-                        Button("목차", systemImage: "list.bullet.indent") { showingOutline = true }
-                    }
-                    if let addOuterPage {
-                        Button("이 페이지 뒤에 빈 페이지 추가", systemImage: "plus.rectangle.on.rectangle") {
-                            addPage(at: ((isReading ? page?.index : ref.view?.visiblePage) ?? 0) + 1)
-                        }
-                        Button("맨 끝에 빈 페이지 추가", systemImage: "plus") { addOuterPage(false) }
-                        Button("빈 마지막 페이지 삭제", systemImage: "minus") { updatePage { $0.removeLastPage() } }
-                            .disabled(!note.canRemoveLastPage)
-                        Picker("넘기는 방식", selection: $flipsPages) {
-                            Label("위아래로 스크롤", systemImage: "arrow.up.and.down").tag(false)
-                            Label("좌우로 넘기기", systemImage: "arrow.left.and.right").tag(true)
-                        }
-                    }
-                    if note.pdfSize == nil {
-                        Picker("용지", selection: Binding(get: { note.paper ?? .plain }, set: { note.paper = $0 })) {
-                            ForEach(Paper.allCases, id: \.self) { Text($0.name).tag($0) }
-                        }
-                    }
-                }
-                ShareLink(item: NotePDF(note: note), preview: SharePreview(note.title)) {
-                    Label("PDF로 내보내기", systemImage: "square.and.arrow.up")
-                }
-                Menu("확대/축소", systemImage: "plus.magnifyingglass") {
-                    Button("확대", systemImage: "plus.magnifyingglass") { zoom { $0.zoomScale * 1.5 } }
-                    Button("축소", systemImage: "minus.magnifyingglass") { zoom { $0.zoomScale / 1.5 } }
-                    Button("실제 크기 (100%)") { zoom { _ in 1 } }
-                    Button("너비에 맞추기") { zoom { $0.minimumZoomScale } }
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showingSettings) { SettingsView() }
         .sheet(isPresented: $showingPages) {
             PagesView(note: note, onArrange: { order in updatePage { $0.arrangePages(order) } }, onOpen: showPage)
@@ -187,6 +145,7 @@ struct NoteEditor: View {
             StructureView(draft: draft) { finish(draft, with: $0) }
         }
         .onChange(of: tools) { old, new in
+            ref.kind = new.kind
             if new.kind == .read { selected = nil }
             if new.kind == .eraser, old.kind != .eraser { toolBeforeEraser = old.kind }
             new.save()
@@ -206,6 +165,59 @@ struct NoteEditor: View {
         .alert("완료하지 못했습니다", isPresented: .isPresent($error), presenting: error) { _ in
             Button("확인") {}
         } message: { Text($0) }
+    }
+
+    /// The right end of the tool bar.
+    @ViewBuilder private var noteButtons: some View {
+        if let formula = note.formulas.first(where: { $0.id == selected && $0.ink != nil }) {
+            styleMenu(for: formula)
+        }
+        if busy || isReadingPDF {
+            ProgressView().tint(.white).frame(width: 44).accessibilityLabel(busy ? "변환 중" : "PDF 글자 읽는 중")
+        }
+        if let addOuterPage {
+            Menu {
+                Button("이 페이지 뒤에 빈 페이지 추가", systemImage: "plus.rectangle.on.rectangle") {
+                    addPage(at: ((isReading ? page?.index : ref.view?.visiblePage) ?? 0) + 1)
+                }
+                Button("맨 끝에 빈 페이지 추가", systemImage: "plus") { addOuterPage(false) }
+                Button("빈 마지막 페이지 삭제", systemImage: "minus") { updatePage { $0.removeLastPage() } }
+                    .disabled(!note.canRemoveLastPage)
+            } label: {
+                barLabel("페이지 추가", "doc.badge.plus")
+            }
+        }
+        ShareLink(item: NotePDF(note: note), preview: SharePreview(note.title)) {
+            barLabel("PDF로 내보내기", "square.and.arrow.up")
+        }
+        Menu {
+            if !outlineEntries.isEmpty {
+                Button("목차", systemImage: "list.bullet.indent") { showingOutline = true }
+            }
+            if note.canAddPages {
+                Picker("넘기는 방식", selection: $flipsPages) {
+                    Label("위아래로 스크롤", systemImage: "arrow.up.and.down").tag(false)
+                    Label("좌우로 넘기기", systemImage: "arrow.left.and.right").tag(true)
+                }
+            }
+            if note.pdfSize == nil {
+                Picker("용지", selection: Binding(get: { note.paper ?? .plain }, set: { note.paper = $0 })) {
+                    ForEach(Paper.allCases, id: \.self) { Text($0.name).tag($0) }
+                }
+            }
+            Section("확대/축소") {
+                Button("확대", systemImage: "plus.magnifyingglass") { zoom { $0.zoomScale * 1.5 } }
+                Button("축소", systemImage: "minus.magnifyingglass") { zoom { $0.zoomScale / 1.5 } }
+                Button("실제 크기 (100%)") { zoom { _ in 1 } }
+                Button("너비에 맞추기") { zoom { $0.minimumZoomScale } }
+            }
+        } label: {
+            barLabel("더 보기", "ellipsis.circle")
+        }
+    }
+
+    private func barLabel(_ name: String, _ icon: String) -> some View {
+        Label(name, systemImage: icon).labelStyle(.iconOnly)
     }
 
     private var outlineList: some View {
@@ -283,7 +295,7 @@ struct NoteEditor: View {
 
     private func styleMenu(for formula: Formula) -> some View {
         let text = binding(for: formula)
-        return Menu("글꼴과 크기", systemImage: "textformat") {
+        return Menu {
             if formula.structure == nil {
                 Button("글꼴 선택") { pickingFont = formula }
             }
@@ -292,6 +304,8 @@ struct NoteEditor: View {
             }
             Button("크게") { text.wrappedValue.scaleText(by: 1.1) }
             Button("작게") { text.wrappedValue.scaleText(by: 1 / 1.1) }
+        } label: {
+            barLabel("글꼴과 크기", "textformat")
         }
     }
 

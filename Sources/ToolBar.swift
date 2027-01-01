@@ -53,6 +53,9 @@ struct ToolSettings: Codable, Equatable {
     var penWidth = 1
     var highlighterColor = 0xFFD60A
     var highlighterWidth = 1
+    /// The colors to choose from with one tap.
+    var penColors = [0x000000, 0x0A5CFF, 0xE5202B, 0x1E8E3E]
+    var highlighterColors = [0xFFD60A, 0x30D158, 0xFF6FAE, 0x64D2FF]
     /// The three widths to choose from, as multiples of the ink's default width.
     var penWidths = [0.6, 1, 2.2]
     var highlighterWidths = [0.6, 1, 2.2]
@@ -100,10 +103,17 @@ struct ToolSettings: Codable, Equatable {
         return min(max(inkType.defaultWidth * factor, range.lowerBound), range.upperBound)
     }
 
-    var presets: [(name: String, color: Int)] {
-        kind == .highlighter
-            ? [("노랑", 0xFFD60A), ("초록", 0x30D158), ("분홍", 0xFF6FAE), ("하늘", 0x64D2FF)]
-            : [("검정", 0x000000), ("파랑", 0x0A5CFF), ("빨강", 0xE5202B), ("초록", 0x1E8E3E)]
+    var presets: [Int] {
+        get { kind == .highlighter ? highlighterColors : penColors }
+        set { if kind == .highlighter { highlighterColors = newValue } else { penColors = newValue } }
+    }
+
+    static func name(of color: Int) -> String {
+        let names = [
+            0xFFD60A: "노랑", 0x30D158: "초록", 0xFF6FAE: "분홍", 0x64D2FF: "하늘",
+            0x000000: "검정", 0x0A5CFF: "파랑", 0xE5202B: "빨강", 0x1E8E3E: "초록"
+        ]
+        return names[color] ?? String(format: "내 색 %06X", color)
     }
 
     var tool: PKTool {
@@ -156,66 +166,130 @@ extension Color {
     }
 }
 
-/// The strip above the page: undo, the tools, and the options of the current tool.
-struct ToolBar: View {
+/// The buttons at both ends of the tool bar.
+struct BarButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.title3)
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
+let toolBarHeight: CGFloat = 50
+
+/// The tools, and below them undo and the options of the current tool.
+struct ToolBar<Leading: View, Trailing: View>: View {
     @Binding var settings: ToolSettings
     let ref: CanvasRef
     let isPDF: Bool
     @Binding var tapes: [Tape]?
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let trailing: Trailing
     @State private var showingOptions = false
+    @State private var showingColor = false
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) {
-                HStack(spacing: 4) { tools }.padding(.leading, 12)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) { choices }.padding(.trailing, 12)
-                }
-                .frame(minWidth: 120, idealWidth: 120, maxWidth: .infinity)
-                // The choices of another tool start from their beginning.
-                .id(settings.kind)
+        VStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                bar
+                ScrollView(.horizontal, showsIndicators: false) { bar }
             }
-            // In a narrow window the tools alone are too wide, so everything scrolls.
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    tools
-                    choices
+            .background(Color.glass)
+            HStack(spacing: 8) {
+                HStack(spacing: 0) {
+                    iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
+                    iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
                 }
-                .padding(.horizontal, 12)
+                .modifier(OptionsBox())
+                Spacer(minLength: 0)
+                if settings.kind != .text {
+                    HStack(spacing: 4) {
+                        if isWriting { writingTools }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) { choices }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 4) { choices }
+                            }
+                            // The choices of another tool start from their beginning.
+                            .id(settings.kind)
+                        }
+                    }
+                    .modifier(OptionsBox())
+                    .layoutPriority(1)
+                }
+                Spacer(minLength: 0)
+                // As wide as undo on the other side, where there is room.
+                Color.clear.frame(maxWidth: 100, maxHeight: 1)
             }
+            .padding(.horizontal, 10)
+            .frame(height: 56)
+            .background(Color(.systemGray5))
         }
-        .padding(.vertical, 4)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    /// The pen stands for everything that is chosen beside it below the bar.
+    private var isWriting: Bool { [.pen, .highlighter, .tape].contains(settings.kind) }
+
+    private var bar: some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                leading
+                toolButton(.read)
+                if isPDF { toolButton(.select) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                toolButton(.lasso)
+                Rectangle().fill(.white.opacity(0.25)).frame(width: 1, height: 24)
+                button("펜", isOn: isWriting, isInBar: true) { choosePen() } label: {
+                    penIcon(settings.kind == .highlighter ? .highlighter : .pen)
+                }
+                ForEach([ToolSettings.Kind.eraser, .text, .shape, .structure], id: \.self) { toolButton($0) }
+            }
+            HStack(spacing: 4) { trailing }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .buttonStyle(BarButtonStyle())
+        .padding(.horizontal, 8)
+        .frame(height: toolBarHeight)
     }
 
     /// Stay in place while the choices beside them scroll.
-    @ViewBuilder private var tools: some View {
-        iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
-        iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
-        separator
-        ForEach(ToolSettings.Kind.allCases.filter { $0 != .select }, id: \.self) { kind in
-            toolButton(kind)
+    @ViewBuilder private var writingTools: some View {
+        let isPen = settings.kind == .pen
+        button("펜 종류", isOn: isPen) { choosePen() } label: {
+            HStack(spacing: 2) {
+                penIcon(.pen)
+                if isPen { Image(systemName: "chevron.down").font(.caption2) }
+            }
         }
+        .popover(isPresented: optionsShown(for: .pen)) { lightPopover { options } }
+        toolButton(.highlighter, isInBar: false)
+        toolButton(.tape, isInBar: false)
         separator
     }
 
+    private func choosePen() {
+        if settings.kind == .pen { showingOptions = true } else { settings.kind = .pen }
+    }
+
     @ViewBuilder private var choices: some View {
-        if isPDF {
-            toolButton(.select)
-            if settings.kind != .text { separator }
-        }
         switch settings.kind {
-        case .read:
-            hint("글자를 길게 누르면 선택됩니다. 펜슬을 대거나 펜을 고르면 쓸 수 있습니다.")
+        case .read, .select:
+            hint(settings.kind == .read
+                ? "글자를 길게 누르면 선택됩니다. 펜슬을 대거나 펜을 고르면 쓸 수 있습니다."
+                : "읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.")
         case .pen, .highlighter:
-            colors
-            separator
             widths
+            separator
+            colors
         case .shape:
-            colors
-            separator
             widths
+            separator
+            colors
             separator
             hint("누르면 \(settings.shape.name) 도형이 놓이고, 끌면 원하는 크기로 그려집니다. 도형 버튼을 한 번 더 누르면 종류를 고릅니다.")
         case .eraser:
@@ -237,8 +311,6 @@ struct ToolBar: View {
             Button("모두 가리기") { hideTapes(true) }.disabled(tapes?.contains { !$0.isHiding } != true)
             Button("모두 보기") { hideTapes(false) }.disabled(tapes?.contains(where: \.isHiding) != true)
             hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 누르면 떼어집니다.")
-        case .select:
-            hint("읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.")
         }
     }
 
@@ -254,30 +326,47 @@ struct ToolBar: View {
         Divider().frame(height: 24).padding(.horizontal, 6)
     }
 
-    private func toolButton(_ kind: ToolSettings.Kind) -> some View {
+    @ViewBuilder private func penIcon(_ kind: ToolSettings.Kind) -> some View {
+        if kind == .highlighter {
+            PenIcon(type: .marker, color: Color(hex: settings.highlighterColor))
+        } else {
+            PenIcon(type: PKInk.InkType(rawValue: settings.penType) ?? .pen, color: Color(hex: settings.penColor))
+        }
+    }
+
+    private func toolButton(_ kind: ToolSettings.Kind, isInBar: Bool = true) -> some View {
         let isOn = settings.kind == kind
-        return button(kind.name, isOn: isOn) {
+        return button(kind.name, isOn: isOn, isInBar: isInBar) {
             if isOn, kind.hasOptions { showingOptions = true } else { settings.kind = kind }
         } label: {
             if let icon = kind.icon {
                 Image(systemName: kind == .lasso && settings.lassoIsRectangle ? "rectangle.dashed" : icon).font(.title3)
-            } else if kind == .highlighter {
-                PenIcon(type: .marker, color: Color(hex: settings.highlighterColor))
             } else {
-                PenIcon(type: PKInk.InkType(rawValue: settings.penType) ?? .pen, color: Color(hex: settings.penColor))
+                penIcon(kind)
             }
         }
         .accessibilityHint(isOn && kind.hasOptions ? "한 번 더 누르면 종류를 고릅니다" : "")
-        .popover(isPresented: Binding(get: { showingOptions && isOn }, set: { showingOptions = $0 })) {
-            Group {
+        .popover(isPresented: optionsShown(for: kind)) {
+            lightPopover {
                 switch kind {
                 case .lasso: lassoOptions
                 case .shape: shapeOptions
                 default: options
                 }
             }
-            .presentationCompactAdaptation(.popover)
         }
+    }
+
+    private func optionsShown(for kind: ToolSettings.Kind) -> Binding<Bool> {
+        Binding(get: { showingOptions && settings.kind == kind }, set: { showingOptions = $0 })
+    }
+
+    /// Light again, also when it belongs to the dark options.
+    private func lightPopover(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .environment(\.colorScheme, .light)
+            .tint(.accentColor)
+            .presentationCompactAdaptation(.popover)
     }
 
     private var lassoOptions: some View {
@@ -356,19 +445,37 @@ struct ToolBar: View {
     }
 
     @ViewBuilder private var colors: some View {
-        ForEach(settings.presets, id: \.color) { preset in
-            let isOn = settings.color == preset.color
-            Button { settings.color = preset.color } label: {
+        ForEach(settings.presets, id: \.self) { color in
+            let isOn = settings.color == color
+            Button { if isOn { showingColor = true } else { settings.color = color } } label: {
                 Circle()
-                    .fill(Color(hex: preset.color))
+                    .fill(Color(hex: color))
+                    .stroke(.white.opacity(0.35), lineWidth: 1)
                     .frame(width: 24, height: 24)
-                    .padding(4)
-                    .overlay { if isOn { Circle().stroke(Color.accentColor, lineWidth: 2) } }
+                    .overlay {
+                        if isOn {
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 1)
+                        }
+                    }
+                    .padding(5)
+                    .background(isOn ? Color.white.opacity(0.3) : .clear, in: Circle())
                     .frame(width: 40, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel(preset.name)
+            .buttonStyle(.plain)
+            .accessibilityLabel(ToolSettings.name(of: color))
             .accessibilityAddTraits(isOn ? .isSelected : [])
+            .accessibilityHint(isOn ? "한 번 더 누르면 바로가기에서 지울 수 있습니다" : "")
+            .popover(isPresented: Binding(get: { showingColor && isOn }, set: { showingColor = $0 })) {
+                lightPopover {
+                    Button("바로가기에서 삭제", systemImage: "trash", role: .destructive) {
+                        showingColor = false
+                        settings.presets.removeAll { $0 == color }
+                    }
+                    .disabled(settings.presets.count == 1)
+                    .padding(20)
+                }
+            }
         }
         ColorPicker("다른 색", selection: Binding(
             get: { Color(hex: settings.color) },
@@ -376,6 +483,14 @@ struct ToolBar: View {
         ), supportsOpacity: false)
         .labelsHidden()
         .frame(width: 40, height: 44)
+        if !settings.presets.contains(settings.color) {
+            Button("바로가기에 추가", systemImage: "plus") { settings.presets.append(settings.color) }
+                .labelStyle(.titleAndIcon)
+                .font(.footnote)
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .fixedSize()
+        }
     }
 
     private var widths: some View {
@@ -390,8 +505,7 @@ struct ToolBar: View {
                     Circle().stroke(lineWidth: 1.5).frame(width: size, height: size)
                 } else {
                     Capsule()
-                        .fill(Color(hex: settings.color))
-                        .stroke(.primary.opacity(0.3), lineWidth: 0.5)
+                        .fill(.white)
                         .frame(width: 24, height: min(max(settings.points(at: index), 1.5), 18))
                 }
             }
@@ -402,20 +516,35 @@ struct ToolBar: View {
         button(name, isOn: false, action: action) { Image(systemName: icon).font(.title3) }
     }
 
+    /// In the bar the chosen tool is light, in the options below it a little lighter than its dark surroundings.
     private func button(
-        _ name: String, isOn: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> some View
+        _ name: String, isOn: Bool, isInBar: Bool = false, action: @escaping () -> Void, @ViewBuilder label: () -> some View
     ) -> some View {
         Button(action: action) {
             label()
-                .foregroundStyle(isOn ? Color.accentColor : .primary)
-                .frame(width: 44, height: 40)
-                .background(isOn ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(isInBar && isOn ? Color.night : .white)
+                // The outline of the pens is then visible too.
+                .environment(\.colorScheme, isInBar && isOn ? .light : .dark)
+                .frame(minWidth: 44, minHeight: 40)
+                .background(isOn ? (isInBar ? Color.starlight : .white.opacity(0.22)) : .clear, in: RoundedRectangle(cornerRadius: 10))
                 .frame(height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// The dark, rounded box around the options of a tool.
+private struct OptionsBox: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 6)
+            .frame(height: 46)
+            .background(Color.night, in: RoundedRectangle(cornerRadius: 16))
+            .environment(\.colorScheme, .dark)
+            .tint(.starlight)
     }
 }
 
