@@ -674,6 +674,52 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertNotNil(pdf.thumbnail(of: 0))
     }
 
+    func testDeletesPagesWithWhatIsOnThem() throws {
+        var note = sampleNote()
+        note.pageCount = 3
+        note.placeText(note.formulas[0].id)
+        note.tapes = [Tape(frame: CGRect(x: 0, y: note.pageFrames[2].minY + 10, width: 200, height: 100))]
+        XCTAssertFalse(note.isEmpty(page: 0))
+        XCTAssertTrue(note.isEmpty(page: 1))
+        XCTAssertFalse(note.isEmpty(page: 2))
+        note.arrangePages([])
+        XCTAssertEqual(note.pageCount, 3)
+        // Without the empty page, and the others the other way round.
+        note.arrangePages([2, 0])
+        XCTAssertEqual(note.pageCount, 2)
+        XCTAssertEqual(note.tapes?.map(\.frame.minY), [10])
+        XCTAssertEqual(try XCTUnwrap(note.drawing.strokes.first).renderBounds.midY, note.pageFrames[1].minY + 25, accuracy: 1)
+        note.arrangePages([0])
+        XCTAssertTrue(note.drawing.strokes.isEmpty)
+        XCTAssertTrue(note.formulas.isEmpty)
+        XCTAssertEqual(note.tapes?.count, 1)
+
+        let file = URL.temporaryDirectory.appending(path: "Deleted.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: file) { context in
+            for (word, height) in [("First", 1000), ("Second", 350), ("Third", 1000)] {
+                context.beginPage(withBounds: CGRect(x: 0, y: 0, width: 700, height: height), pageInfo: [:])
+                (word as NSString).draw(at: CGPoint(x: 100, y: 100), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
+            }
+        }
+        let store = NoteStore()
+        let id = try XCTUnwrap(store.importPDF(file))
+        var pdf = try XCTUnwrap(store.notes.first { $0.id == id })
+        defer { store.delete(pdf) }
+        pdf.insertPage(at: 0)
+        pdf.arrangePages([3, 0, 2])
+        XCTAssertEqual(pdf.pdfOrder, [2, -1, 1])
+        XCTAssertEqual(pdf.pageFrames.map(\.height), [2000, 2000, 700])
+        XCTAssertEqual(pdf.pdfSize?.height, pdf.pageFrames.last?.maxY)
+        let content = try XCTUnwrap(ReaderContent(note: pdf))
+        XCTAssertEqual(content.document.pageCount, 3)
+        XCTAssertEqual((0..<3).map { content.document.page(at: $0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }, ["Third", "", "Second"])
+        XCTAssertTrue(try pdf.find("first").isEmpty)
+        // Only the empty page is left.
+        pdf.arrangePages([1])
+        XCTAssertEqual(ReaderContent(note: pdf)?.document.pageCount, 1)
+        XCTAssertFalse(pdf.canRemoveLastPage)
+    }
+
     func testSelectsTheTextOfAPDFAndCapturesIt() throws {
         let file = URL.temporaryDirectory.appending(path: "Text.pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 1000)).writePDF(to: file) { context in

@@ -60,7 +60,7 @@ struct NoteEditor: View {
             if isReading {
                 PDFReader(
                     note: note, marks: found, currentMark: currentFound, ref: ref, flips: flipsPages,
-                    onAddPage: addPageAtEnd, onPage: { page = ($0, $1) }, onTape: toggle,
+                    onAddPage: addOuterPage, onPage: { page = ($0, $1) }, onTape: toggle,
                     onPencil: { tools.kind = .pen })
                 .id(flipsPages)
             }
@@ -96,7 +96,7 @@ struct NoteEditor: View {
             drawing: $note.drawing, formulas: $note.formulas, tapes: $note.tapes, selected: $selected,
             pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
-            frames: note.pageFrames, flips: flipsPages, onPage: { canvasPage = $0 }, onAddPage: addPageAtEnd,
+            frames: note.pageFrames, flips: flipsPages, onPage: { canvasPage = $0 }, onAddPage: addOuterPage,
             marks: found, currentMark: currentFound, isReadingPDF: $isReadingPDF, onFailure: { error = $0 },
             tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, to: $1) },
             onDraw: { draft = StructureDraft(point: $0, structure: Chemistry.read($1) ?? .empty) }, capture: note.capture
@@ -131,16 +131,17 @@ struct NoteEditor: View {
                     ProgressView().accessibilityLabel(busy ? "변환 중" : "PDF 글자 읽는 중")
                 }
                 Button("찾기", systemImage: "magnifyingglass") { finding = true }
+                Button("페이지 목차", systemImage: "list.bullet.rectangle") { showingPages = true }
                 Menu("페이지", systemImage: "doc.badge.gearshape") {
                     Button("페이지 미리보기", systemImage: "square.grid.2x2") { showingPages = true }
                     if !outlineEntries.isEmpty {
                         Button("목차", systemImage: "list.bullet.indent") { showingOutline = true }
                     }
-                    if let addPageAtEnd {
+                    if let addOuterPage {
                         Button("이 페이지 뒤에 빈 페이지 추가", systemImage: "plus.rectangle.on.rectangle") {
                             addPage(at: ((isReading ? page?.index : ref.view?.visiblePage) ?? 0) + 1)
                         }
-                        Button("맨 끝에 빈 페이지 추가", systemImage: "plus", action: addPageAtEnd)
+                        Button("맨 끝에 빈 페이지 추가", systemImage: "plus") { addOuterPage(false) }
                         Button("빈 마지막 페이지 삭제", systemImage: "minus") { updatePage { $0.removeLastPage() } }
                             .disabled(!note.canRemoveLastPage)
                         Picker("넘기는 방식", selection: $flipsPages) {
@@ -209,7 +210,8 @@ struct NoteEditor: View {
 
     private var outlineList: some View {
         NavigationStack {
-            List(outlineEntries) { entry in
+            // Some pages of the file may be deleted.
+            List(outlineEntries.filter { note.pdfOrder?.contains($0.page) ?? true }) { entry in
                 Button(entry.title) {
                     // The pages may be in another order than in the file.
                     showPage(note.pdfOrder?.firstIndex(of: entry.page) ?? entry.page)
@@ -328,10 +330,10 @@ struct NoteEditor: View {
         updatePage { $0.insertPage(at: position) }
     }
 
-    /// Nil when the note cannot have more pages.
-    private var addPageAtEnd: (() -> Void)? {
+    /// Adds a page before the first (true) or after the last one. Nil when the note cannot have more pages.
+    private var addOuterPage: ((Bool) -> Void)? {
         guard note.canAddPages else { return nil }
-        return { addPage(at: note.pageFrames.count) }
+        return { addPage(at: $0 ? 0 : note.pageFrames.count) }
     }
 
     private func show(_ place: CGRect) {

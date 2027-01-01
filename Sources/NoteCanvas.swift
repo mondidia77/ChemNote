@@ -56,6 +56,8 @@ final class PageCanvas: PKCanvasView {
         self.flips = flips
         self.page = min(page, max(frames.count - 1, 0))
         placePage()
+        // Pages may have been deleted below this place.
+        if !flips { contentOffset.y = min(contentOffset.y, rows.upperBound) }
         if let wantedPage { show(page: wantedPage) }
         wantedPage = nil
     }
@@ -190,7 +192,7 @@ final class PageCanvas: PKCanvasView {
     }
 }
 
-/// Tells that pulling further past the last page adds a page.
+/// Tells that pulling further past the first or the last page adds a page.
 final class PullHint: UILabel {
     /// `part` is how far it was pulled, 1 is enough.
     func show(_ part: CGFloat, at place: CGPoint) {
@@ -233,8 +235,8 @@ struct NoteCanvas: UIViewRepresentable {
     /// Whether the pages are turned to the side instead of scrolled.
     let flips: Bool
     let onPage: (Int) -> Void
-    /// Adds a page after the last one. Nil when the note cannot have more.
-    let onAddPage: (() -> Void)?
+    /// Adds a page before the first (true) or after the last one. Nil when the note cannot have more.
+    let onAddPage: ((Bool) -> Void)?
     /// The places found by a search, and which one is shown.
     let marks: [CGRect]
     let currentMark: Int
@@ -637,7 +639,7 @@ struct NoteCanvas: UIViewRepresentable {
             showPasteMenu(at: pasteHold.location(in: layer))
         }
 
-        /// How far over the last page it must be pulled to add one.
+        /// How far over the first or last page it must be pulled to add one.
         private static let pull: CGFloat = 100
 
         @objc private func turned() {
@@ -645,7 +647,7 @@ struct NoteCanvas: UIViewRepresentable {
             let (x, speed) = (turn.translation(in: canvas.superview).x, turn.velocity(in: canvas.superview).x)
             let new = canvas.page + (x < 0 ? 1 : -1)
             let exists = canvas.frames.indices.contains(new)
-            let pulled = x < 0 && !exists && parent.onAddPage != nil ? -x / (Self.pull * 2) : 0
+            let pulled = !exists && parent.onAddPage != nil ? -x / (Self.pull * 2) : 0
             switch turn.state {
             case .began, .changed:
                 if turn.state == .began {
@@ -659,25 +661,29 @@ struct NoteCanvas: UIViewRepresentable {
             default:
                 showPull(0, on: canvas)
                 UIView.animate(withDuration: 0.2) { canvas.transform = .identity }
-                if turn.state == .ended, pulled >= 1 { parent.onAddPage?() }
+                if turn.state == .ended, abs(pulled) >= 1 { parent.onAddPage?(pulled < 0) }
             }
         }
 
         private func showPull(_ part: CGFloat, on canvas: UIScrollView) {
-            pullHint.show(part, at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.maxY - 70))
+            let isAbove = part < 0 && !parent.flips
+            pullHint.show(abs(part), at: CGPoint(
+                x: canvas.bounds.midX, y: isAbove ? canvas.bounds.minY + 50 : canvas.bounds.maxY - 70))
         }
 
-        /// How far the page is pulled up beyond its end, where 1 adds a page.
-        private func pulledUp(_ canvas: UIScrollView) -> CGFloat {
+        /// How far the pages are pulled beyond their end, or below 0 beyond their start. 1 and -1 add a page.
+        private func pulledPast(_ canvas: UIScrollView) -> CGFloat {
             guard !parent.flips, parent.onAddPage != nil else { return 0 }
-            let end = canvas.contentSize.height + canvas.adjustedContentInset.bottom - canvas.bounds.height
-            return (canvas.contentOffset.y - max(end, -canvas.adjustedContentInset.top)) / Self.pull
+            let start = -canvas.adjustedContentInset.top
+            let end = max(canvas.contentSize.height + canvas.adjustedContentInset.bottom - canvas.bounds.height, start)
+            let y = canvas.contentOffset.y
+            return (y - min(max(y, start), end)) / Self.pull
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !parent.flips else { return }
-            let part = scrollView.isTracking ? pulledUp(scrollView) : 0
-            if part > 0 || !pullHint.isHidden { showPull(part, on: scrollView) }
+            let part = scrollView.isTracking ? pulledPast(scrollView) : 0
+            if part != 0 || !pullHint.isHidden { showPull(part, on: scrollView) }
         }
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -1280,9 +1286,10 @@ struct NoteCanvas: UIViewRepresentable {
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             if !decelerate { readVisiblePages() }
-            guard pulledUp(scrollView) >= 1 else { return }
+            let pulled = pulledPast(scrollView)
+            guard abs(pulled) >= 1 else { return }
             showPull(0, on: scrollView)
-            parent.onAddPage?()
+            parent.onAddPage?(pulled < 0)
         }
 
         /// Adds shapes with the pen, ready to be moved and resized.

@@ -25,12 +25,15 @@ final class ReaderContent: NSObject, PDFDocumentDelegate {
         // Before any page is asked for, because it decides their class.
         document.delegate = self
         var order = Array(0..<document.pageCount)
-        let wanted = note.pdfOrder ?? []
-        for (position, number) in wanted.filter({ $0 >= 0 }).enumerated() {
+        let wanted = note.pdfOrder ?? order
+        let kept = wanted.filter { $0 >= 0 }
+        for (position, number) in kept.enumerated() {
             guard let now = order.firstIndex(of: number), now != position else { continue }
             document.exchangePage(at: position, withPageAt: now)
             order.swapAt(position, now)
         }
+        // The deleted pages are behind the others now.
+        for position in (kept.count..<order.count).reversed() { document.removePage(at: position) }
         for (position, number) in wanted.enumerated() where number < 0 {
             let empty = InkedPage()
             empty.setBounds(CGRect(origin: .zero, size: pages.size(at: position)), for: .mediaBox)
@@ -145,8 +148,8 @@ struct PDFReader: UIViewRepresentable {
     let ref: CanvasRef
     /// Whether the pages are turned to the side instead of scrolled.
     let flips: Bool
-    /// Adds a page after the last one. Nil when the note cannot have more.
-    let onAddPage: (() -> Void)?
+    /// Adds a page before the first (true) or after the last one. Nil when the note cannot have more.
+    let onAddPage: ((Bool) -> Void)?
     /// Gets the visible page, counted from 0, and the number of pages.
     let onPage: (Int, Int) -> Void
     let onTape: (Tape) -> Void
@@ -191,8 +194,9 @@ struct PDFReader: UIViewRepresentable {
         private var content: ReaderContent?
         /// The page to show once the pages have changed.
         var wantedPage: Int?
-        /// Follows a finger that pulls the last page further.
+        /// Follows a finger that pulls the first or last page further.
         private let pull = UIPanGestureRecognizer()
+        private var pullsPastStart = false
         private var pullsPastEnd = false
         private let pullHint = PullHint()
 
@@ -236,24 +240,28 @@ struct PDFReader: UIViewRepresentable {
             }
         }
 
-        /// Whether the end of the last page is on the screen and nothing is being selected.
-        private var isAtEnd: Bool {
-            guard let view, let document = content?.document, let last = document.page(at: document.pageCount - 1),
+        /// Whether the start of the first page or the end of the last one is on the screen and nothing is being selected.
+        private func isAtEdge(start: Bool) -> Bool {
+            guard let view, let document = content?.document, let page = document.page(at: start ? 0 : document.pageCount - 1),
                   view.currentSelection == nil else { return false }
-            if parent.flips { return view.currentPage == last && view.scaleFactor < view.scaleFactorForSizeToFit * 1.02 }
-            return view.convert(last.bounds(for: .cropBox), from: last).maxY < view.bounds.maxY + 20
+            if parent.flips { return view.currentPage == page && view.scaleFactor < view.scaleFactorForSizeToFit * 1.02 }
+            let frame = view.convert(page.bounds(for: .cropBox), from: page)
+            return start ? frame.minY > view.bounds.minY - 20 : frame.maxY < view.bounds.maxY + 20
         }
 
         @objc private func pulled() {
             guard let view, let onAddPage = parent.onAddPage else { return }
-            if pull.state == .began { pullsPastEnd = isAtEnd }
+            if pull.state == .began { (pullsPastStart, pullsPastEnd) = (isAtEdge(start: true), isAtEdge(start: false)) }
             let moved = pull.translation(in: view)
-            let part = pullsPastEnd ? -(parent.flips ? moved.x : moved.y) / 200 : 0
+            let distance = -(parent.flips ? moved.x : moved.y)
+            let part = (distance < 0 ? pullsPastStart : pullsPastEnd) ? abs(distance) / 200 : 0
             let isPulling = pull.state == .began || pull.state == .changed
-            pullHint.show(isPulling ? part : 0, at: CGPoint(x: view.bounds.midX, y: view.bounds.maxY - 90))
+            let isAbove = distance < 0 && !parent.flips
+            pullHint.show(isPulling ? part : 0, at: CGPoint(
+                x: view.bounds.midX, y: isAbove ? view.bounds.minY + 50 : view.bounds.maxY - 90))
             guard pull.state == .ended, part >= 1 else { return }
             // A new document stops the pages where they are, so first let them spring back.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { onAddPage() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { onAddPage(distance < 0) }
         }
 
         /// Goes to the part of the note that the canvas shows.

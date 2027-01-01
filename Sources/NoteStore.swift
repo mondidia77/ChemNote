@@ -243,9 +243,11 @@ struct Note: Codable, Equatable, Identifiable {
     }
 
     /// Moves the pages with everything on them. `order` holds the old position of the page at each new position.
+    /// Pages that are not in it are deleted with everything on them.
     mutating func arrangePages(_ order: [Int]) {
         let frames = pageFrames
-        guard order.sorted() == Array(frames.indices) else { return }
+        let kept = Set(order)
+        guard !order.isEmpty, kept.count == order.count, kept.isSubset(of: frames.indices) else { return }
         var shifts = [CGFloat](repeating: 0, count: frames.count)
         var top: CGFloat = 0
         for page in order {
@@ -255,12 +257,16 @@ struct Note: Codable, Equatable, Identifiable {
         func page(at y: CGFloat) -> Int { frames.lastIndex { $0.minY <= y } ?? 0 }
         func down(_ distance: CGFloat) -> CGAffineTransform { CGAffineTransform(translationX: 0, y: distance) }
 
-        if shifts.contains(where: { $0 != 0 }) {
+        if kept.count < frames.count || shifts.contains(where: { $0 != 0 }) {
             let strokes = Dictionary(grouping: drawing.strokes) { page(at: $0.renderBounds.midY) }
             drawing = PKDrawing(strokes: strokes.sorted { $0.key < $1.key }.flatMap { page, strokes in
                 // Making new strokes is slow.
-                shifts[page] == 0 ? strokes : Array(PKDrawing(strokes: strokes).moved(by: down(shifts[page])).strokes)
+                !kept.contains(page) ? [] : shifts[page] == 0 ? strokes : Array(PKDrawing(strokes: strokes).moved(by: down(shifts[page])).strokes)
             })
+        }
+        formulas.removeAll { formula in
+            guard let place = formula.layout?.frame ?? formula.area else { return false }
+            return !kept.contains(page(at: place.midY))
         }
         for index in formulas.indices {
             // A text can be on another page than the handwriting it came from.
@@ -268,12 +274,14 @@ struct Note: Codable, Equatable, Identifiable {
                 formulas[index].origin = CGPoint(x: origin.x, y: origin.y + shifts[page(at: frame.midY)])
             }
             if let area = formulas[index].area {
-                let distance = shifts[page(at: area.midY)]
+                let old = page(at: area.midY)
+                // Handwriting from a deleted page goes where its text is.
+                let distance = kept.contains(old) ? shifts[old] : (formulas[index].origin?.y ?? 0) - area.minY
                 formulas[index].area = area.offsetBy(dx: 0, dy: distance)
                 formulas[index].ink = formulas[index].ink?.transformed(using: down(distance))
             }
         }
-        tapes = tapes?.map { tape in
+        tapes = tapes?.filter { kept.contains(page(at: $0.frame.midY)) }.map { tape in
             var tape = tape
             tape.frame.origin.y += shifts[page(at: tape.frame.midY)]
             return tape
@@ -281,6 +289,9 @@ struct Note: Codable, Equatable, Identifiable {
         if pdfSize != nil {
             let old = pdfOrder ?? Array(frames.indices)
             pdfOrder = order.map { old[$0] }
+            pdfSize = CGSize(width: notePageSize.width, height: top - Paper.gap)
+        } else if pageCount != nil {
+            pageCount = order.count
         }
     }
 
@@ -297,29 +308,29 @@ struct Note: Codable, Equatable, Identifiable {
             var order = pdfOrder ?? Array(0..<count)
             let neighbor = order[max(position - 1, 0)]
             order.append(neighbor < 0 ? neighbor : ~neighbor)
-            guard let bottom = PDFPages.frames(of: pdfURL, order: order)?.last?.maxY else { return }
             pdfOrder = order
-            pdfSize = CGSize(width: notePageSize.width, height: bottom)
         }
         arrangePages(Array(0..<position) + [count] + Array(position..<count))
     }
 
     mutating func removeLastPage() {
-        guard canRemoveLastPage, let frame = pageFrames.last else { return }
-        if let pageCount {
-            self.pageCount = pageCount - 1
-        } else {
-            pdfOrder?.removeLast()
-            pdfSize?.height -= frame.height + Paper.gap
-        }
+        guard canRemoveLastPage else { return }
+        arrangePages(Array(pageFrames.indices.dropLast()))
+    }
+
+    /// Whether there is nothing on the page, neither written nor from the PDF.
+    func isEmpty(page: Int) -> Bool {
+        guard pdfSize == nil || (pdfOrder?[page] ?? 0) < 0 else { return false }
+        let frame = pageFrames[page]
+        return !drawing.strokes.contains { $0.renderBounds.intersects(frame) }
+            && !formulas.contains { $0.layout?.frame.intersects(frame) == true || $0.area?.intersects(frame) == true }
+            && !(tapes ?? []).contains { $0.frame.intersects(frame) }
     }
 
     /// Only an empty page can be removed, so nothing written is lost.
     var canRemoveLastPage: Bool {
-        guard pageCount.map({ $0 > 1 }) ?? ((pdfOrder?.last ?? 0) < 0), let top = pageFrames.last?.minY else { return false }
-        return !drawing.strokes.contains { $0.renderBounds.maxY > top }
-            && !formulas.contains { max($0.layout?.frame.maxY ?? 0, $0.area?.maxY ?? 0) > top }
-            && !(tapes ?? []).contains { $0.frame.maxY > top }
+        let count = pageFrames.count
+        return count > 1 && isEmpty(page: count - 1)
     }
 
     /// Kept outside the JSON file, which is rewritten after every stroke.

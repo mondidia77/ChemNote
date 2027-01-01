@@ -627,11 +627,24 @@ final class TouchTests: XCTestCase {
         for _ in 1...4 { drag(0, -400) }
         sleep(1)
         shoot("y1 pulled up")
+        // Pulled down at the start, it gets one before the first.
+        let listed = app.buttons.matching(NSPredicate(format: "label MATCHES '[0-9]+페이지'"))
+        app.buttons["페이지 목차"].firstMatch.tap()
+        XCTAssertTrue(listed.firstMatch.waitForExistence(timeout: 5))
+        let before = listed.count
+        listed.firstMatch.tap()
+        sleep(1)
+        drag(0, 400)
+        sleep(1)
+        app.buttons["페이지 목차"].firstMatch.tap()
+        XCTAssertTrue(listed.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(listed.count, before + 1)
+        app.buttons["완료"].firstMatch.tap()
         menu("좌우로 넘기기")
         shoot("y2 one page at a time")
         let added = app.buttons.matching(NSPredicate(format: "label MATCHES '[0-9]+ / [0-9]+'")).firstMatch
         XCTAssertTrue(added.waitForExistence(timeout: 5))
-        let count = try XCTUnwrap(Int(added.label.split(separator: " ").last ?? ""))
+        var count = try XCTUnwrap(Int(added.label.split(separator: " ").last ?? ""))
         XCTAssertGreaterThan(count, 1)
 
         app.buttons[added.label].firstMatch.tap()
@@ -642,9 +655,12 @@ final class TouchTests: XCTestCase {
         shoot("y3 second page")
         drag(400, 0)
         expect("1 / \(count)")
-        // A short drag does not turn, and there is nothing before the first page.
+        // A short drag does not turn, a long one adds a page before the first.
         drag(-60, 0)
-        drag(400, 0)
+        drag(60, 0)
+        expect("1 / \(count)")
+        drag(500, 0)
+        count += 1
         expect("1 / \(count)")
         menu("이 페이지 뒤에 빈 페이지 추가")
         expect("2 / \(count + 1)")
@@ -679,6 +695,65 @@ final class TouchTests: XCTestCase {
         shoot("y8 scrolled again")
         expect("\(count + 3) / \(count + 3)")
         app.buttons["펜"].firstMatch.tap()
+    }
+
+    func testAddsAndDeletesPagesOfAPDF() throws {
+        continueAfterFailure = false
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 500)).pdfData { context in
+            for page in 1...3 {
+                context.beginPage()
+                ("Page \(page)" as NSString).draw(at: CGPoint(x: 110, y: 110), withAttributes: [.font: UIFont.systemFont(ofSize: 60)])
+            }
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTE_PDF"] = pdf.base64EncodedString()
+        app.launchArguments = ["-flipsPages", "<false/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func expect(_ number: String) {
+            XCTAssertTrue(app.buttons[number].firstMatch.waitForExistence(timeout: 5), number)
+        }
+        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        func drag(_ y: CGFloat) {
+            middle.withOffset(CGVector(dx: 0, dy: -y / 2)).press(
+                forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: y / 2)), withVelocity: .default, thenHoldForDuration: 0.3)
+        }
+        app.buttons["note"].firstMatch.tap()
+        expect("1 / 3")
+        drag(450)
+        expect("1 / 4")
+        shoot("w1 page before the PDF")
+        app.buttons["페이지"].firstMatch.tap()
+        app.buttons["이 페이지 뒤에 빈 페이지 추가"].firstMatch.tap()
+        expect("2 / 5")
+
+        app.buttons["페이지 목차"].firstMatch.tap()
+        let first = app.buttons["1페이지"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        // The empty page goes at once.
+        first.swipeLeft()
+        shoot("w2 swiped")
+        app.buttons["삭제"].firstMatch.tap()
+        sleep(1)
+        // The next one is empty too, the third has a page of the PDF.
+        app.buttons["2페이지"].firstMatch.swipeLeft()
+        app.buttons["삭제"].firstMatch.tap()
+        let confirm = app.alerts.buttons["지우기"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        shoot("w3 asks first")
+        confirm.tap()
+        XCTAssertTrue(app.buttons["4페이지"].firstMatch.waitForNonExistence(timeout: 5))
+        shoot("w4 three pages left")
+        app.buttons["완료"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH ' / 3'")).firstMatch.waitForExistence(timeout: 5))
+        shoot("w5 reader without the page")
     }
 
     func testPicksAFont() throws {

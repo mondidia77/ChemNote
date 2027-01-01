@@ -152,13 +152,16 @@ struct PageThumbnail: View {
     }
 }
 
-/// The pages of a note, to jump to one or to change their order.
+/// The pages of a note, to jump to one, to change their order or to delete some.
 struct PagesView: View {
-    /// Gets the old position of the page at each new position.
+    /// Gets the old position of the page at each new position, without those that were deleted.
     let onArrange: ([Int]) -> Void
     let onOpen: (Int) -> Void
-    /// Of the note as it was when the list opened.
+    /// The note as it was when the list opened.
+    @State private var note: Note
     @State private var thumbnails: Thumbnails
+    /// A page that is not empty, until the user confirms.
+    @State private var deleting: Int?
     /// The pages as they are listed, and as the note has them.
     @State private var order: [Int]
     @State private var arranged: [Int]
@@ -168,6 +171,7 @@ struct PagesView: View {
     init(note: Note, onArrange: @escaping ([Int]) -> Void, onOpen: @escaping (Int) -> Void) {
         self.onArrange = onArrange
         self.onOpen = onOpen
+        _note = State(initialValue: note)
         _thumbnails = State(initialValue: Thumbnails(note: note))
         _order = State(initialValue: Array(note.pageFrames.indices))
         _arranged = _order
@@ -181,6 +185,8 @@ struct PagesView: View {
         arranged = order
         onArrange(moved)
     }
+
+    private func delete(_ page: Int) { withAnimation { order.removeAll { $0 == page } } }
 
     var body: some View {
         NavigationStack {
@@ -198,15 +204,30 @@ struct PagesView: View {
                                 Text("\(position + 1)페이지").foregroundStyle(.black)
                             }
                         }
+                        .swipeActions(allowsFullSwipe: false) {
+                            // A note keeps at least one page.
+                            if order.count > 1 {
+                                Button("삭제", systemImage: "trash") {
+                                    if note.isEmpty(page: page) { delete(page) } else { deleting = page }
+                                }
+                                .tint(.red)
+                            }
+                        }
                     }
                     .onMove { order.move(fromOffsets: $0, toOffset: $1) }
                 } footer: {
-                    Text("누르면 그 페이지로 이동하고, 길게 눌러 끌면 순서가 바뀝니다.")
+                    Text("누르면 그 페이지로 이동하고, 길게 눌러 끌면 순서가 바뀝니다. 왼쪽으로 밀면 지울 수 있습니다.")
                 }
             }
             .navigationTitle("페이지 미리보기")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("완료") { dismiss() } }
+            .alert("이 페이지를 지울까요?", isPresented: .isPresent($deleting), presenting: deleting) { page in
+                Button("지우기", role: .destructive) { delete(page) }
+                Button("취소", role: .cancel) {}
+            } message: { _ in
+                Text("페이지에 있는 내용과 필기가 함께 지워지고, 되돌릴 수 없습니다.")
+            }
             .onDisappear(perform: arrange)
             // The app may be closed from there.
             .onChange(of: scenePhase) { if scenePhase != .active { arrange() } }
