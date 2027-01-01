@@ -192,22 +192,101 @@ final class PageCanvas: PKCanvasView {
     }
 }
 
-/// Tells that pulling further past the first or the last page adds a page.
-final class PullHint: UILabel {
-    /// `part` is how far it was pulled, 1 is enough.
-    func show(_ part: CGFloat, at place: CGPoint) {
-        isHidden = part < 0.15
-        guard !isHidden else { return }
-        text = part < 1 ? "더 당기면 새 페이지" : "놓으면 새 페이지 추가"
-        font = .preferredFont(forTextStyle: .subheadline)
-        textAlignment = .center
-        textColor = .white
-        backgroundColor = part < 1 ? .darkGray : .systemBlue
-        layer.cornerRadius = 18
+/// A gauge that fills while the first or the last page is pulled further. Letting go once it is full adds a page.
+final class PullHint: UIView {
+    /// So long it takes at least, so that a quick swipe through the pages adds none.
+    private static let duration = 0.7
+    private let label = UILabel()
+    private let icon = UIImageView()
+    private let arrow = UIImageView()
+    private let track = CAShapeLayer()
+    private let ring = CAShapeLayer()
+    private var pulled: CGFloat = 0
+    private var filled: CGFloat = 0
+    private var clock: CADisplayLink?
+    private var last: CFTimeInterval = 0
+
+    var isFull: Bool { filled >= 1 }
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 170, height: 124))
+        isHidden = true
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor.systemGray5.withAlphaComponent(0.95)
+        layer.cornerRadius = 20
         layer.zPosition = 11
-        clipsToBounds = true
-        bounds.size = CGSize(width: intrinsicContentSize.width + 36, height: 36)
-        center = place
+        label.font = .systemFont(ofSize: 14, weight: .medium)
+        label.textAlignment = .center
+        label.frame = CGRect(x: 0, y: 8, width: 170, height: 18)
+        let circle = UIBezierPath(
+            arcCenter: CGPoint(x: 85, y: 62), radius: 27, startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: true).cgPath
+        for (line, color) in [(track, UIColor.systemGray3), (ring, UIColor.systemBlue)] {
+            line.path = circle
+            line.lineWidth = 3
+            line.strokeColor = color.cgColor
+            line.fillColor = nil
+            layer.addSublayer(line)
+        }
+        icon.image = UIImage(systemName: "doc.badge.plus")
+        icon.contentMode = .scaleAspectFit
+        icon.frame = CGRect(x: 72, y: 49, width: 26, height: 26)
+        arrow.contentMode = .scaleAspectFit
+        arrow.tintColor = .systemBlue
+        arrow.frame = CGRect(x: 75, y: 97, width: 20, height: 18)
+        for view in [label, icon, arrow] as [UIView] { addSubview(view) }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// `part` is how far the first (`start`) or last page was pulled, 1 is enough and 0 is the end of it.
+    func show(_ part: CGFloat, start: Bool, flips: Bool, in area: CGRect) {
+        guard part >= 0.1 else { return hide() }
+        pulled = min(part, 1)
+        center = flips
+            ? CGPoint(x: start ? area.minX + 100 : area.maxX - 100, y: area.midY)
+            : CGPoint(x: area.midX, y: start ? area.minY + 72 : area.maxY - 115)
+        let direction = flips ? (start ? "right" : "left") : (start ? "down" : "up")
+        arrow.image = UIImage(systemName: "arrow.\(direction)", withConfiguration: UIImage.SymbolConfiguration(weight: .bold))
+        isHidden = false
+        if clock == nil {
+            last = CACurrentMediaTime()
+            clock = CADisplayLink(target: self, selector: #selector(fill))
+            clock?.add(to: .main, forMode: .common)
+        }
+        update()
+    }
+
+    private func hide() {
+        isHidden = true
+        (pulled, filled) = (0, 0)
+        clock?.invalidate()
+        clock = nil
+    }
+
+    /// The clock would keep this alive.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { hide() }
+    }
+
+    @objc private func fill() {
+        let now = CACurrentMediaTime()
+        filled += CGFloat((now - last) / Self.duration)
+        last = now
+        update()
+    }
+
+    private func update() {
+        filled = min(filled, pulled)
+        label.text = isFull ? "놓아서 페이지 추가하기" : "당겨서 페이지 추가하기"
+        label.textColor = isFull ? .systemBlue : .darkGray
+        icon.tintColor = isFull ? .white : .systemGray
+        arrow.isHidden = isFull
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.strokeEnd = filled
+        ring.fillColor = isFull ? UIColor.systemBlue.cgColor : nil
+        CATransaction.commit()
     }
 }
 
@@ -477,7 +556,6 @@ struct NoteCanvas: UIViewRepresentable {
             turn.allowedTouchTypes = shapeTap.allowedTouchTypes
             turn.delegate = self
             canvas.addGestureRecognizer(turn)
-            pullHint.isHidden = true
             canvas.addSubview(pullHint)
             // Otherwise a palm that lands first keeps the Pencil's touches away from it.
             hold.requiresExclusiveTouchType = false
@@ -640,7 +718,7 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         /// How far over the first or last page it must be pulled to add one.
-        private static let pull: CGFloat = 100
+        private static let pull: CGFloat = 130
 
         @objc private func turned() {
             guard let canvas = layer.superview as? PageCanvas else { return }
@@ -659,16 +737,15 @@ struct NoteCanvas: UIViewRepresentable {
             case .ended where exists && (abs(x) > canvas.bounds.width / 4 || abs(speed) > 500 && speed * x > 0):
                 canvas.turn(to: new, from: x)
             default:
+                let adds = turn.state == .ended && pullHint.isFull
                 showPull(0, on: canvas)
                 UIView.animate(withDuration: 0.2) { canvas.transform = .identity }
-                if turn.state == .ended, abs(pulled) >= 1 { parent.onAddPage?(pulled < 0) }
+                if adds { parent.onAddPage?(pulled < 0) }
             }
         }
 
         private func showPull(_ part: CGFloat, on canvas: UIScrollView) {
-            let isAbove = part < 0 && !parent.flips
-            pullHint.show(abs(part), at: CGPoint(
-                x: canvas.bounds.midX, y: isAbove ? canvas.bounds.minY + 50 : canvas.bounds.maxY - 70))
+            pullHint.show(abs(part), start: part < 0, flips: parent.flips, in: canvas.bounds)
         }
 
         /// How far the pages are pulled beyond their end, or below 0 beyond their start. 1 and -1 add a page.
@@ -1287,9 +1364,9 @@ struct NoteCanvas: UIViewRepresentable {
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             if !decelerate { readVisiblePages() }
             let pulled = pulledPast(scrollView)
-            guard abs(pulled) >= 1 else { return }
-            showPull(0, on: scrollView)
-            parent.onAddPage?(pulled < 0)
+            let adds = pullHint.isFull
+            if !pullHint.isHidden { showPull(0, on: scrollView) }
+            if adds { parent.onAddPage?(pulled < 0) }
         }
 
         /// Adds shapes with the pen, ready to be moved and resized.

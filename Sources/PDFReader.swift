@@ -217,7 +217,6 @@ struct PDFReader: UIViewRepresentable {
             pull.addTarget(self, action: #selector(pulled))
             pull.delegate = self
             view.addGestureRecognizer(pull)
-            pullHint.isHidden = true
             view.addSubview(pullHint)
             NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: view)
             show()
@@ -259,12 +258,11 @@ struct PDFReader: UIViewRepresentable {
             if pull.state == .began { (pullsPastStart, pullsPastEnd) = (isAtEdge(start: true), isAtEdge(start: false)) }
             let moved = pull.translation(in: view)
             let distance = -(parent.flips ? moved.x : moved.y)
-            let part = (distance < 0 ? pullsPastStart : pullsPastEnd) ? abs(distance) / 200 : 0
+            let part = (distance < 0 ? pullsPastStart : pullsPastEnd) ? abs(distance) / 260 : 0
             let isPulling = pull.state == .began || pull.state == .changed
-            let isAbove = distance < 0 && !parent.flips
-            pullHint.show(isPulling ? part : 0, at: CGPoint(
-                x: view.bounds.midX, y: isAbove ? view.bounds.minY + 50 : view.bounds.maxY - 90))
-            guard pull.state == .ended, part >= 1 else { return }
+            let adds = pull.state == .ended && pullHint.isFull
+            pullHint.show(isPulling ? part : 0, start: distance < 0, flips: parent.flips, in: view.bounds)
+            guard adds else { return }
             // A new document stops the pages where they are, so first let them spring back.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { onAddPage(distance < 0) }
         }

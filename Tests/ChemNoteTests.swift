@@ -1428,6 +1428,42 @@ final class ChemNoteTests: XCTestCase {
         return nil
     }
 
+    @MainActor
+    func testFillsTheGaugeOnlyWithTime() throws {
+        let scene = try XCTUnwrap(waitFor { UIApplication.shared.connectedScenes.first as? UIWindowScene })
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        window.isHidden = false
+        let hint = PullHint()
+        window.addSubview(hint)
+        func show(_ part: CGFloat) { hint.show(part, start: true, flips: false, in: window.bounds) }
+        func wait(_ seconds: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds)) }
+        func shoot(_ name: String) {
+            let shot = XCTAttachment(image: UIGraphicsImageRenderer(bounds: hint.bounds).image { hint.layer.render(in: $0.cgContext) })
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        // Far enough, but as quick as a swipe.
+        show(3)
+        XCTAssertFalse(hint.isFull)
+        show(0)
+        XCTAssertTrue(hint.isHidden)
+        show(0.7)
+        wait(2)
+        XCTAssertFalse(hint.isFull)
+        shoot("g1 filling")
+        show(1.2)
+        wait(2)
+        XCTAssertTrue(hint.isFull)
+        shoot("g2 full")
+        // Pushed back, it does not add a page any more.
+        show(0.5)
+        XCTAssertFalse(hint.isFull)
+        show(0)
+        XCTAssertFalse(hint.isFull)
+    }
+
     private func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
         if let match = view as? T { return match }
         return view.subviews.lazy.compactMap { self.find(type, in: $0) }.first

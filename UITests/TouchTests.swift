@@ -655,6 +655,11 @@ final class TouchTests: XCTestCase {
         shoot("y3 second page")
         drag(400, 0)
         expect("1 / \(count)")
+        // Neither does a quick swipe add a page, however long.
+        middle.withOffset(CGVector(dx: -300, dy: 0)).press(
+            forDuration: 0.02, thenDragTo: middle.withOffset(CGVector(dx: 300, dy: 0)), withVelocity: 3000, thenHoldForDuration: 0)
+        sleep(1)
+        expect("1 / \(count)")
         // A short drag does not turn, a long one adds a page before the first.
         drag(-60, 0)
         drag(60, 0)
