@@ -1183,5 +1183,15 @@ final class TouchTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         sleep(2)
         shoot("g portrait")
+
+        // Only what is beside the tools scrolls.
+        let (tape, black) = (app.buttons["가림 테이프"].firstMatch, app.buttons["검정"].firstMatch)
+        let (tapeX, blackX) = (tape.frame.minX, black.frame.minX)
+        let red = app.buttons["빨강"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        red.press(forDuration: 0.05, thenDragTo: red.withOffset(CGVector(dx: -150, dy: 0)))
+        sleep(1)
+        shoot("h scrolled")
+        XCTAssertEqual(tape.frame.minX, tapeX, accuracy: 1)
+        XCTAssertLessThan(black.frame.minX, blackX - 40)
     }
 }

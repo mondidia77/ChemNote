@@ -165,56 +165,81 @@ struct ToolBar: View {
     @State private var showingOptions = false
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
-                iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
-                iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
-                separator
-                ForEach(ToolSettings.Kind.allCases.filter { $0 != .select || isPDF }, id: \.self) { kind in
-                    toolButton(kind)
+                HStack(spacing: 4) { tools }.padding(.leading, 12)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) { choices }.padding(.trailing, 12)
                 }
-                if settings.kind != .text { separator }
-                switch settings.kind {
-                case .read:
-                    hint("글자를 길게 누르면 선택됩니다. 펜슬을 대거나 펜을 고르면 쓸 수 있습니다.")
-                case .pen, .highlighter:
-                    colors
-                    separator
-                    widths
-                case .shape:
-                    colors
-                    separator
-                    widths
-                    separator
-                    hint("누르면 \(settings.shape.name) 도형이 놓이고, 끌면 원하는 크기로 그려집니다. 도형 버튼을 한 번 더 누르면 종류를 고릅니다.")
-                case .eraser:
-                    Picker("지우개 방식", selection: $settings.erasesStrokes) {
-                        Text("획 단위").tag(true)
-                        Text("문지른 만큼").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    separator
-                    widths
-                case .structure:
-                    hint("빈 곳을 누르거나 선을 그으면 구조식을 새로 그리고, 구조식을 누르면 편집합니다.")
-                case .lasso:
-                    hint("감싸면 변환·캡처·복사 메뉴가 나오고, 빈 곳을 길게 누르면 붙여넣습니다. 올가미를 한 번 더 누르면 모양을 고릅니다.")
-                case .text:
-                    EmptyView()
-                case .tape:
-                    Button("모두 가리기") { hideTapes(true) }.disabled(tapes?.contains { !$0.isHiding } != true)
-                    Button("모두 보기") { hideTapes(false) }.disabled(tapes?.contains(where: \.isHiding) != true)
-                    hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 누르면 떼어집니다.")
-                case .select:
-                    hint("읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.")
-                }
+                .frame(minWidth: 120, idealWidth: 120, maxWidth: .infinity)
+                // The choices of another tool start from their beginning.
+                .id(settings.kind)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
+            // In a narrow window the tools alone are too wide, so everything scrolls.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    tools
+                    choices
+                }
+                .padding(.horizontal, 12)
+            }
         }
+        .padding(.vertical, 4)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
+    }
+
+    /// Stay in place while the choices beside them scroll.
+    @ViewBuilder private var tools: some View {
+        iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
+        iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
+        separator
+        ForEach(ToolSettings.Kind.allCases.filter { $0 != .select }, id: \.self) { kind in
+            toolButton(kind)
+        }
+        separator
+    }
+
+    @ViewBuilder private var choices: some View {
+        if isPDF {
+            toolButton(.select)
+            if settings.kind != .text { separator }
+        }
+        switch settings.kind {
+        case .read:
+            hint("글자를 길게 누르면 선택됩니다. 펜슬을 대거나 펜을 고르면 쓸 수 있습니다.")
+        case .pen, .highlighter:
+            colors
+            separator
+            widths
+        case .shape:
+            colors
+            separator
+            widths
+            separator
+            hint("누르면 \(settings.shape.name) 도형이 놓이고, 끌면 원하는 크기로 그려집니다. 도형 버튼을 한 번 더 누르면 종류를 고릅니다.")
+        case .eraser:
+            Picker("지우개 방식", selection: $settings.erasesStrokes) {
+                Text("획 단위").tag(true)
+                Text("문지른 만큼").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            separator
+            widths
+        case .structure:
+            hint("빈 곳을 누르거나 선을 그으면 구조식을 새로 그리고, 구조식을 누르면 편집합니다.")
+        case .lasso:
+            hint("감싸면 변환·캡처·복사 메뉴가 나오고, 빈 곳을 길게 누르면 붙여넣습니다. 올가미를 한 번 더 누르면 모양을 고릅니다.")
+        case .text:
+            EmptyView()
+        case .tape:
+            Button("모두 가리기") { hideTapes(true) }.disabled(tapes?.contains { !$0.isHiding } != true)
+            Button("모두 보기") { hideTapes(false) }.disabled(tapes?.contains(where: \.isHiding) != true)
+            hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 누르면 떼어집니다.")
+        case .select:
+            hint("읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.")
+        }
     }
 
     private func hideTapes(_ isHiding: Bool) {
