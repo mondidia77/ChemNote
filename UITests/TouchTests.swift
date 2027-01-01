@@ -671,9 +671,13 @@ final class TouchTests: XCTestCase {
         drag(-500, 0)
         expect("\(count + 3) / \(count + 3)")
         shoot("y7 added while reading")
+        // The new page is in the middle and not where the finger had pulled the last one.
+        let middles = app.descendants(matching: .any)["reader"].firstMatch.textViews.allElementsBoundByIndex.map(\.frame.midX)
+        XCTAssertTrue(middles.contains { abs($0 - app.frame.midX) < 5 }, "\(middles)")
         menu("위아래로 스크롤")
         sleep(1)
         shoot("y8 scrolled again")
+        expect("\(count + 3) / \(count + 3)")
         app.buttons["펜"].firstMatch.tap()
     }
 

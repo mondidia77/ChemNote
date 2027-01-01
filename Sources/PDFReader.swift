@@ -251,7 +251,9 @@ struct PDFReader: UIViewRepresentable {
             let part = pullsPastEnd ? -(parent.flips ? moved.x : moved.y) / 200 : 0
             let isPulling = pull.state == .began || pull.state == .changed
             pullHint.show(isPulling ? part : 0, at: CGPoint(x: view.bounds.midX, y: view.bounds.maxY - 90))
-            if pull.state == .ended, part >= 1 { onAddPage() }
+            guard pull.state == .ended, part >= 1 else { return }
+            // A new document stops the pages where they are, so first let them spring back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { onAddPage() }
         }
 
         /// Goes to the part of the note that the canvas shows.
@@ -285,10 +287,14 @@ struct PDFReader: UIViewRepresentable {
         }
 
         private func notePoint(at point: CGPoint) -> CGPoint? {
-            guard let view, let content, let page = view.page(for: point, nearest: true) else { return nil }
+            guard let view, let content,
+                  let page = parent.flips ? view.currentPage : view.page(for: point, nearest: true) else { return nil }
             let position = content.document.index(for: page)
             guard content.pages.frames.indices.contains(position) else { return nil }
-            return view.convert(point, to: page).applying(content.pages.transform(at: position))
+            var place = view.convert(point, to: page).applying(content.pages.transform(at: position))
+            // The margin above a page would belong to the page before it.
+            place.y = max(place.y, content.pages.frames[position].minY)
+            return place
         }
 
         @objc private func pageChanged() {
