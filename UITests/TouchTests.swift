@@ -554,8 +554,9 @@ final class TouchTests: XCTestCase {
         let third = app.buttons["3페이지"].firstMatch
         XCTAssertTrue(third.waitForExistence(timeout: 5))
         shoot("o1 pages")
+        // A slow machine lifts the row only after more than a second.
         third.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
-            forDuration: 1, thenDragTo: app.buttons["1페이지"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)),
+            forDuration: 2, thenDragTo: app.buttons["1페이지"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)),
             withVelocity: .slow, thenHoldForDuration: 0.5)
         shoot("o2 arranged")
         app.buttons["2페이지"].firstMatch.tap()
