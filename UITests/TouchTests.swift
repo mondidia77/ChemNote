@@ -1304,7 +1304,7 @@ final class TouchTests: XCTestCase {
         app.buttons["펜"].firstMatch.tap()
         XCTAssertTrue(app.buttons["형광펜"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["형광펜"].firstMatch.tap()
-        point(500 * scale, 400 * scale).tap()
+        point(500 * scale, 300 * scale).tap()
         XCTAssertTrue(app.buttons["형광펜"].firstMatch.waitForNonExistence(timeout: 5))
         app.buttons["굵게"].tap()
         point(110 * scale, 135 * scale).press(forDuration: 0.05, thenDragTo: point(260 * scale, 135 * scale))

@@ -21,6 +21,8 @@ struct NoteEditor: View {
     @State private var handedBack: (handoff: Handoff, smiles: String)?
     @State private var draft: StructureDraft?
     @State private var graphDraft: GraphDraft?
+    /// Waits until the keyboard is gone, which hides half of the page.
+    @State private var placeGraph: (() -> Void)?
     @State private var pickingPhoto = false
     @State private var photo: PhotosPickerItem?
     @State private var showingSettings = false
@@ -153,8 +155,11 @@ struct NoteEditor: View {
         .fullScreenCover(item: $draft) { draft in
             StructureView(draft: draft) { finish(draft, with: $0) }
         }
-        .sheet(item: $graphDraft) { draft in
-            GraphView(draft: draft) { place($0, from: draft) }
+        .sheet(item: $graphDraft) {
+            placeGraph?()
+            placeGraph = nil
+        } content: { draft in
+            GraphView(draft: draft) { graph in placeGraph = { place(graph, from: draft) } }
         }
         .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
         .onChange(of: photo) { _, new in

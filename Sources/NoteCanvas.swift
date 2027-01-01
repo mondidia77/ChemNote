@@ -2013,9 +2013,19 @@ struct NoteCanvas: UIViewRepresentable {
 
         func textViewDidEndEditing(_ view: UITextView) {
             view.removeFromSuperview()
+            let before = editing?.before
             editing = nil
             updateGestures()
             if parent.formulas.contains(where: \.isBlankTyping) { parent.formulas.removeAll(where: \.isBlankTyping) }
+            // All that was typed is one step to undo.
+            if let before, before.text != parent.formulas.first(where: { $0.id == before.id })?.text ?? "" {
+                (layer.superview as? PKCanvasView)?.undoManager?.registerUndo(withTarget: self) { coordinator in
+                    MainActor.assumeIsolated {
+                        guard let canvas = coordinator.layer.superview as? PKCanvasView else { return }
+                        coordinator.change(canvas.drawing, texts: [before.id: before.isBlankTyping ? nil : before])
+                    }
+                }
+            }
             showTexts()
         }
 
