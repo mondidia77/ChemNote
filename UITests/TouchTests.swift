@@ -1459,14 +1459,14 @@ final class TouchTests: XCTestCase {
             add(shot)
         }
         app.buttons["note"].firstMatch.tap()
-        let (add, own) = (app.buttons["바로가기에 추가"].firstMatch, app.buttons["내 색 8040C0"].firstMatch)
-        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        let (plus, own) = (app.buttons["바로가기에 추가"].firstMatch, app.buttons["내 색 8040C0"].firstMatch)
+        XCTAssertTrue(plus.waitForExistence(timeout: 10))
         XCTAssertFalse(own.exists)
         shoot("c1 picked color")
-        add.tap()
+        plus.tap()
         XCTAssertTrue(own.waitForExistence(timeout: 5))
         XCTAssertTrue(own.isSelected)
-        XCTAssertFalse(add.exists)
+        XCTAssertFalse(plus.exists)
         shoot("c2 shortcut")
         let black = app.buttons["검정"].firstMatch
         black.tap()
