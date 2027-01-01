@@ -37,24 +37,36 @@ final class PDFPages {
     /// The words read from the pictures of pages, by position. Used from the main thread only.
     var words: [Int: [PDFWord]] = [:]
     private var kinds: [Int: TextKind] = [:]
-    private let pages: [(page: CGPDFPage, size: CGSize, frame: CGRect)]
+    /// Without a page of the file it is an empty one.
+    private let pages: [(page: CGPDFPage?, size: CGSize, frame: CGRect)]
 
     var frames: [CGRect] { pages.map { $0.frame } }
 
-    /// `order` holds the page of the file for each position, counted from 0.
+    private static let knownFrames = NSCache<NSString, NSArray>()
+
+    /// The same as `frames`, but opens the file only once for each order. The PDF of a note never changes.
+    static func frames(of url: URL, order: [Int]?) -> [CGRect]? {
+        let key = "\(url.lastPathComponent) \(order ?? [])" as NSString
+        if let known = knownFrames.object(forKey: key) as? [CGRect] { return known }
+        guard let frames = PDFPages(url: url, order: order)?.frames else { return nil }
+        knownFrames.setObject(frames as NSArray, forKey: key)
+        return frames
+    }
+
+    /// `order` holds the page of the file for each position, counted from 0, or a number below 0 as in `Note.pdfOrder`.
     /// Nil when the file is not a readable PDF or needs a password.
     init?(url: URL, order: [Int]? = nil) {
         guard let document = CGPDFDocument(url as CFURL), document.isUnlocked,
               document.numberOfPages > 0 else { return nil }
-        var pages: [(page: CGPDFPage, size: CGSize, frame: CGRect)] = []
+        var pages: [(page: CGPDFPage?, size: CGSize, frame: CGRect)] = []
         var top: CGFloat = 0
         for index in order ?? Array(0..<document.numberOfPages) {
-            guard let page = document.page(at: index + 1) else { return nil }
+            guard let page = document.page(at: (index < 0 ? ~index : index) + 1) else { return nil }
             var size = page.getBoxRect(.cropBox).size
             if page.rotationAngle % 180 != 0 { size = CGSize(width: size.height, height: size.width) }
             guard size.width > 0, size.height > 0 else { return nil }
             let height = notePageSize.width / size.width * size.height
-            pages.append((page, size, CGRect(x: 0, y: top, width: notePageSize.width, height: height)))
+            pages.append((index < 0 ? nil : page, size, CGRect(x: 0, y: top, width: notePageSize.width, height: height)))
             top += height + Paper.gap
         }
         self.pages = pages
@@ -72,10 +84,17 @@ final class PDFPages {
         case garbled
     }
 
-    private func pdfPage(at position: Int) -> PDFPage? { document?.page(at: order?[position] ?? position) }
+    private func pdfPage(at position: Int) -> PDFPage? {
+        pages[position].page == nil ? nil : document?.page(at: order?[position] ?? position)
+    }
+
+    /// The size of a page in the coordinates of its PDF.
+    func size(at position: Int) -> CGSize { pages[position].size }
 
     private func kind(at position: Int) -> TextKind {
         if let kind = kinds[position] { return kind }
+        // There is nothing to read on an empty page.
+        if pages[position].page == nil { return .complete }
         let letters = (pdfPage(at: position)?.string ?? "").unicodeScalars.filter { !$0.properties.isWhitespace }
         let unknown = letters.filter {
             $0 == "\u{FFFD}" || [.privateUse, .unassigned, .control].contains($0.properties.generalCategory)
@@ -188,8 +207,9 @@ final class PDFPages {
     /// From the coordinates of a page to those of the note, with the same steps as in `draw`.
     func transform(at position: Int) -> CGAffineTransform {
         let (source, size, frame) = pages[position]
-        return source
-            .getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true)
+        let fit = source?.getDrawingTransform(
+            .cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true)
+        return (fit ?? .identity)
             .concatenating(CGAffineTransform(
                 a: frame.width / size.width, b: 0, c: 0, d: -frame.height / size.height, tx: frame.minX, ty: frame.maxY))
     }
@@ -219,13 +239,14 @@ final class PDFPages {
             context.clip(to: frame)
             context.setFillColor(UIColor.white.cgColor)
             context.fill(frame)
+            defer { context.restoreGState() }
+            guard let page else { continue }
             // PDF coordinates start at the bottom left.
             context.translateBy(x: 0, y: frame.maxY)
             context.scaleBy(x: frame.width / size.width, y: -frame.height / size.height)
             context.concatenate(page.getDrawingTransform(
                 .cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true))
             context.drawPDFPage(page)
-            context.restoreGState()
         }
     }
 }

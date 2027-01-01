@@ -55,20 +55,22 @@ extension Note {
     }
 
     /// A small picture of a page. Of a very long page only the top.
-    func thumbnail(of page: Int) -> UIImage? {
+    func thumbnail(of page: Int) -> UIImage? { thumbnail(of: page, in: pdf) }
+
+    fileprivate func thumbnail(of page: Int, in pdf: PDFPages?) -> UIImage? {
         let frames = pageFrames
         guard frames.indices.contains(page) else { return nil }
         var frame = frames[page]
         frame.size.height = min(frame.height, Paper.pageHeight)
-        return picture(of: frame, scale: 400 / frame.width)
+        return picture(of: frame, in: pdf, scale: 400 / frame.width)
     }
 
     /// A sharp picture of any part of the note.
     func capture(_ area: CGRect) -> UIImage {
-        picture(of: area, scale: min(3, 4000 / max(area.width, area.height)))
+        picture(of: area, in: pdf, scale: min(3, 4000 / max(area.width, area.height)))
     }
 
-    private func picture(of frame: CGRect, scale: CGFloat) -> UIImage {
+    private func picture(of frame: CGRect, in pdf: PDFPages?, scale: CGFloat) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let size = CGSize(width: frame.width * scale, height: frame.height * scale)
@@ -112,8 +114,25 @@ struct NotePDF: Transferable {
     }
 }
 
+/// Draws the pictures of the pages one after the other, each only once, so that the screen stays smooth.
+actor Thumbnails {
+    private let note: Note
+    private lazy var pdf = note.pdfSize == nil ? nil : PDFPages(url: note.pdfURL, order: note.pdfOrder)
+    private var images: [Int: UIImage] = [:]
+
+    init(note: Note) {
+        self.note = note
+    }
+
+    func image(of page: Int) -> UIImage? {
+        // Nothing for a page that was scrolled away meanwhile.
+        if images[page] == nil, !Task.isCancelled { images[page] = note.thumbnail(of: page, in: pdf) }
+        return images[page]
+    }
+}
+
 struct PageThumbnail: View {
-    let note: Note
+    let thumbnails: Thumbnails
     let page: Int
     @State private var image: UIImage?
 
@@ -129,10 +148,7 @@ struct PageThumbnail: View {
             }
         }
         .accessibilityHidden(true)
-        .task {
-            let (note, page) = (note, page)
-            image = await Task.detached { note.thumbnail(of: page) }.value
-        }
+        .task { image = await thumbnails.image(of: page) }
     }
 }
 
@@ -141,16 +157,29 @@ struct PagesView: View {
     /// Gets the old position of the page at each new position.
     let onArrange: ([Int]) -> Void
     let onOpen: (Int) -> Void
-    /// The note as it was when the list opened. The pictures are drawn once from it.
-    @State private var note: Note
+    /// Of the note as it was when the list opened.
+    @State private var thumbnails: Thumbnails
+    /// The pages as they are listed, and as the note has them.
     @State private var order: [Int]
+    @State private var arranged: [Int]
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     init(note: Note, onArrange: @escaping ([Int]) -> Void, onOpen: @escaping (Int) -> Void) {
         self.onArrange = onArrange
         self.onOpen = onOpen
-        _note = State(initialValue: note)
+        _thumbnails = State(initialValue: Thumbnails(note: note))
         _order = State(initialValue: Array(note.pageFrames.indices))
+        _arranged = _order
+    }
+
+    /// Moving everything on the pages takes time, so it is done once and not after each drag.
+    private func arrange() {
+        guard order != arranged else { return }
+        let positions = Dictionary(uniqueKeysWithValues: arranged.enumerated().map { ($1, $0) })
+        let moved = order.compactMap { positions[$0] }
+        arranged = order
+        onArrange(moved)
     }
 
     var body: some View {
@@ -160,21 +189,17 @@ struct PagesView: View {
                     ForEach(order, id: \.self) { page in
                         let position = order.firstIndex(of: page) ?? 0
                         Button {
+                            arrange()
                             onOpen(position)
                             dismiss()
                         } label: {
                             HStack(spacing: 20) {
-                                PageThumbnail(note: note, page: page).frame(width: 110, height: 140)
+                                PageThumbnail(thumbnails: thumbnails, page: page).frame(width: 110, height: 140)
                                 Text("\(position + 1)페이지").foregroundStyle(.black)
                             }
                         }
                     }
-                    .onMove { from, to in
-                        var moved = Array(order.indices)
-                        moved.move(fromOffsets: from, toOffset: to)
-                        order = moved.map { order[$0] }
-                        onArrange(moved)
-                    }
+                    .onMove { order.move(fromOffsets: $0, toOffset: $1) }
                 } footer: {
                     Text("누르면 그 페이지로 이동하고, 길게 눌러 끌면 순서가 바뀝니다.")
                 }
@@ -182,6 +207,9 @@ struct PagesView: View {
             .navigationTitle("페이지 미리보기")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("완료") { dismiss() } }
+            .onDisappear(perform: arrange)
+            // The app may be closed from there.
+            .onChange(of: scenePhase) { if scenePhase != .active { arrange() } }
         }
     }
 }

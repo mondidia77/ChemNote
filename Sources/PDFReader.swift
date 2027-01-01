@@ -25,10 +25,16 @@ final class ReaderContent: NSObject, PDFDocumentDelegate {
         // Before any page is asked for, because it decides their class.
         document.delegate = self
         var order = Array(0..<document.pageCount)
-        for (position, number) in (note.pdfOrder ?? []).enumerated() {
+        let wanted = note.pdfOrder ?? []
+        for (position, number) in wanted.filter({ $0 >= 0 }).enumerated() {
             guard let now = order.firstIndex(of: number), now != position else { continue }
             document.exchangePage(at: position, withPageAt: now)
             order.swapAt(position, now)
+        }
+        for (position, number) in wanted.enumerated() where number < 0 {
+            let empty = InkedPage()
+            empty.setBounds(CGRect(origin: .zero, size: pages.size(at: position)), for: .mediaBox)
+            document.insert(empty, at: position)
         }
     }
 
@@ -137,6 +143,10 @@ struct PDFReader: UIViewRepresentable {
     let marks: [CGRect]
     let currentMark: Int
     let ref: CanvasRef
+    /// Whether the pages are turned to the side instead of scrolled.
+    let flips: Bool
+    /// Adds a page after the last one. Nil when the note cannot have more.
+    let onAddPage: (() -> Void)?
     /// Gets the visible page, counted from 0, and the number of pages.
     let onPage: (Int, Int) -> Void
     let onTape: (Tape) -> Void
@@ -145,7 +155,11 @@ struct PDFReader: UIViewRepresentable {
 
     func makeUIView(context: Context) -> ReaderView {
         let view = ReaderView()
-        view.displayMode = .singlePageContinuous
+        view.displayMode = flips ? .singlePage : .singlePageContinuous
+        if flips {
+            view.displayDirection = .horizontal
+            view.usePageViewController(true, withViewOptions: [UIPageViewController.OptionsKey.interPageSpacing: 20])
+        }
         view.displaysPageBreaks = true
         view.pageBreakMargins = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
         view.backgroundColor = .systemGray5
@@ -175,6 +189,12 @@ struct PDFReader: UIViewRepresentable {
         var parent: PDFReader
         private weak var view: ReaderView?
         private var content: ReaderContent?
+        /// The page to show once the pages have changed.
+        var wantedPage: Int?
+        /// Follows a finger that pulls the last page further.
+        private let pull = UIPanGestureRecognizer()
+        private var pullsPastEnd = false
+        private let pullHint = PullHint()
 
         init(parent: PDFReader) {
             self.parent = parent
@@ -185,6 +205,11 @@ struct PDFReader: UIViewRepresentable {
             let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
             tap.delegate = self
             view.addGestureRecognizer(tap)
+            pull.addTarget(self, action: #selector(pulled))
+            pull.delegate = self
+            view.addGestureRecognizer(pull)
+            pullHint.isHidden = true
+            view.addSubview(pullHint)
             NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: view)
             show()
         }
@@ -197,9 +222,36 @@ struct PDFReader: UIViewRepresentable {
         /// Shows changes of the note at the same place.
         func reload() {
             guard let content, content.isOutdated(for: parent.note, marks: parent.marks, currentMark: parent.currentMark) else { return }
-            moveCanvas()
-            show()
-            followCanvas()
+            if let wantedPage {
+                self.wantedPage = nil
+                show()
+                guard let page = self.content?.document.page(at: wantedPage) else { return }
+                view?.layoutIfNeeded()
+                view?.go(to: page)
+                pageChanged()
+            } else {
+                moveCanvas()
+                show()
+                followCanvas()
+            }
+        }
+
+        /// Whether the end of the last page is on the screen and nothing is being selected.
+        private var isAtEnd: Bool {
+            guard let view, let document = content?.document, let last = document.page(at: document.pageCount - 1),
+                  view.currentSelection == nil else { return false }
+            if parent.flips { return view.currentPage == last && view.scaleFactor < view.scaleFactorForSizeToFit * 1.02 }
+            return view.convert(last.bounds(for: .cropBox), from: last).maxY < view.bounds.maxY + 20
+        }
+
+        @objc private func pulled() {
+            guard let view, let onAddPage = parent.onAddPage else { return }
+            if pull.state == .began { pullsPastEnd = isAtEnd }
+            let moved = pull.translation(in: view)
+            let part = pullsPastEnd ? -(parent.flips ? moved.x : moved.y) / 200 : 0
+            let isPulling = pull.state == .began || pull.state == .changed
+            pullHint.show(isPulling ? part : 0, at: CGPoint(x: view.bounds.midX, y: view.bounds.maxY - 90))
+            if pull.state == .ended, part >= 1 { onAddPage() }
         }
 
         /// Goes to the part of the note that the canvas shows.
@@ -255,6 +307,7 @@ struct PDFReader: UIViewRepresentable {
                 DispatchQueue.main.async { onPencil() }
                 return false
             }
+            if gesture == pull { return true }
             return tape(at: touch.location(in: view)) != nil
         }
 

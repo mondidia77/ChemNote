@@ -5,6 +5,7 @@ struct NoteEditor: View {
     @Binding var note: Note
     @AppStorage("provider") private var provider = Provider.claude
     @AppStorage("fingerDraws") private var fingerDraws = !UIPencilInteraction.prefersPencilOnlyDrawing
+    @AppStorage("flipsPages") private var flipsPages = false
     @Environment(\.preferredPencilDoubleTapAction) private var doubleTapAction
     @State private var tools: ToolSettings
     /// The tool to return to when the Pencil is double-tapped while erasing.
@@ -28,6 +29,8 @@ struct NoteEditor: View {
     @State private var isReadingPDF = false
     /// The page shown by the reader, counted from 0, and the number of pages.
     @State private var page: (index: Int, count: Int)?
+    /// The page shown by the canvas while pages are turned.
+    @State private var canvasPage = 0
     @State private var outlineEntries: [OutlineEntry] = []
     @State private var showingOutline = false
 
@@ -56,18 +59,22 @@ struct NoteEditor: View {
                 .allowsHitTesting(!isReading)
             if isReading {
                 PDFReader(
-                    note: note, marks: found, currentMark: currentFound, ref: ref, onPage: { page = ($0, $1) }, onTape: toggle,
+                    note: note, marks: found, currentMark: currentFound, ref: ref, flips: flipsPages,
+                    onAddPage: addPageAtEnd, onPage: { page = ($0, $1) }, onTape: toggle,
                     onPencil: { tools.kind = .pen })
-                if let page {
-                    Button("\(page.index + 1) / \(page.count)") { showingPages = true }
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(.bottom, 16)
-                        .accessibilityHint("페이지 미리보기를 엽니다")
-                }
+                .id(flipsPages)
+            }
+            if let page = shownPage {
+                Button("\(page.index + 1) / \(page.count)") { showingPages = true }
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(16)
+                    .accessibilityHint("페이지 미리보기를 엽니다")
+                    // In the corner it is less in the way of writing.
+                    .frame(maxWidth: .infinity, alignment: isReading ? .center : .trailing)
             }
         }
         .sheet(isPresented: $showingOutline) { outlineList }
@@ -78,11 +85,18 @@ struct NoteEditor: View {
         }
     }
 
+    /// What the page number shows. A canvas that scrolls has none.
+    private var shownPage: (index: Int, count: Int)? {
+        if isReading { return page }
+        return flipsPages ? (index: canvasPage, count: note.pageFrames.count) : nil
+    }
+
     private var canvas: some View {
         NoteCanvas(
             drawing: $note.drawing, formulas: $note.formulas, tapes: $note.tapes, selected: $selected,
             pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
+            frames: note.pageFrames, flips: flipsPages, onPage: { canvasPage = $0 }, onAddPage: addPageAtEnd,
             marks: found, currentMark: currentFound, isReadingPDF: $isReadingPDF, onFailure: { error = $0 },
             tools: tools, fingerDraws: fingerDraws, ref: ref, onAction: perform, onConvert: { convert($0, to: $1) },
             onDraw: { draft = StructureDraft(point: $0, structure: Chemistry.read($1) ?? .empty) }, capture: note.capture
@@ -122,12 +136,19 @@ struct NoteEditor: View {
                     if !outlineEntries.isEmpty {
                         Button("목차", systemImage: "list.bullet.indent") { showingOutline = true }
                     }
-                    if note.pdfSize == nil {
-                        if let count = note.pageCount {
-                            Button("페이지 추가", systemImage: "plus") { note.pageCount = count + 1 }
-                            Button("빈 마지막 페이지 삭제", systemImage: "minus") { note.pageCount = count - 1 }
-                                .disabled(!note.canRemoveLastPage)
+                    if let addPageAtEnd {
+                        Button("이 페이지 뒤에 빈 페이지 추가", systemImage: "plus.rectangle.on.rectangle") {
+                            addPage(at: ((isReading ? page?.index : ref.view?.visiblePage) ?? 0) + 1)
                         }
+                        Button("맨 끝에 빈 페이지 추가", systemImage: "plus", action: addPageAtEnd)
+                        Button("빈 마지막 페이지 삭제", systemImage: "minus") { updatePage { $0.removeLastPage() } }
+                            .disabled(!note.canRemoveLastPage)
+                        Picker("넘기는 방식", selection: $flipsPages) {
+                            Label("위아래로 스크롤", systemImage: "arrow.up.and.down").tag(false)
+                            Label("좌우로 넘기기", systemImage: "arrow.left.and.right").tag(true)
+                        }
+                    }
+                    if note.pdfSize == nil {
                         Picker("용지", selection: Binding(get: { note.paper ?? .plain }, set: { note.paper = $0 })) {
                             ForEach(Paper.allCases, id: \.self) { Text($0.name).tag($0) }
                         }
@@ -295,18 +316,26 @@ struct NoteEditor: View {
         let frames = note.pageFrames
         guard frames.indices.contains(index) else { return }
         move { canvas in
-            let bottom = max(canvas.contentSize.height - canvas.bounds.height, 0)
-            let top = frames[index].minY * canvas.zoomScale
-            canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: min(top, bottom)), animated: false)
+            canvas.setPages(frames, flips: flipsPages)
+            canvas.show(page: index)
         }
     }
 
+    /// Shows the new page once the canvas and the reader have it.
+    private func addPage(at position: Int) {
+        ref.view?.wantedPage = position
+        ref.reader?.wantedPage = position
+        updatePage { $0.insertPage(at: position) }
+    }
+
+    /// Nil when the note cannot have more pages.
+    private var addPageAtEnd: (() -> Void)? {
+        guard note.canAddPages else { return nil }
+        return { addPage(at: note.pageFrames.count) }
+    }
+
     private func show(_ place: CGRect) {
-        move { canvas in
-            let scale = canvas.zoomScale
-            let area = place.applying(CGAffineTransform(scaleX: scale, y: scale))
-            canvas.scrollRectToVisible(area.insetBy(dx: -40, dy: -80), animated: !isReading)
-        }
+        move { $0.reveal(place, animated: !isReading) }
     }
 
     private func zoom(_ scale: (PageCanvas) -> CGFloat) {

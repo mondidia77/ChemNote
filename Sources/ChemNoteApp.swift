@@ -164,7 +164,7 @@ struct NoteList: View {
     private func noteCard(_ note: Note) -> some View {
         Button { open = note.id } label: {
             VStack(spacing: 6) {
-                PageThumbnail(note: note, page: 0).frame(height: 220)
+                PageThumbnail(thumbnails: Thumbnails(note: note), page: 0).frame(height: 220)
                 Text(note.title.isEmpty ? "제목 없음" : note.title).lineLimit(1)
                 Text(note.created, format: .dateTime.year().month().day())
                     .font(.caption)

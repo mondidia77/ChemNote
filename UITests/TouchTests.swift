@@ -534,7 +534,7 @@ final class TouchTests: XCTestCase {
             XCTAssertTrue(app.buttons[item].firstMatch.waitForExistence(timeout: 5))
             app.buttons[item].firstMatch.tap()
         }
-        menu("페이지 추가")
+        menu("맨 끝에 빈 페이지 추가")
         shoot("n2 second page")
         point(100, 300).press(forDuration: 0.05, thenDragTo: point(400, 300))
         menu("모눈")
@@ -544,7 +544,7 @@ final class TouchTests: XCTestCase {
         app.buttons["페이지"].firstMatch.tap()
         let remove = app.buttons["빈 마지막 페이지 삭제"].firstMatch
         XCTAssertFalse(remove.isEnabled)
-        app.buttons["페이지 추가"].firstMatch.tap()
+        app.buttons["맨 끝에 빈 페이지 추가"].firstMatch.tap()
         app.buttons["페이지"].firstMatch.tap()
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         XCTAssertTrue(remove.isEnabled)
@@ -586,6 +586,94 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(app.buttons["모든 노트"].firstMatch.waitForExistence(timeout: 5))
         shoot("q2 folder")
         XCTAssertEqual(notes.count, 1)
+    }
+
+    /// Runs late, because how pages are turned is remembered.
+    func testTurnsAndAddsPages() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let note = Note(title: "Turns", pageCount: 1, paper: .lined)
+        app.launchEnvironment["NOTE_JSON"] = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+        app.launchArguments = ["-fingerDraws", "<false/>"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        func shoot(_ name: String) {
+            sleep(1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        app.buttons["note"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        let pen = app.buttons["펜"].firstMatch
+        if !pen.isSelected { pen.tap() }
+        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        func drag(_ x: CGFloat, _ y: CGFloat) {
+            middle.withOffset(CGVector(dx: -x / 2, dy: -y / 2)).press(
+                forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: x / 2, dy: y / 2)), withVelocity: .default, thenHoldForDuration: 0.3)
+        }
+        func menu(_ item: String) {
+            app.buttons["페이지"].firstMatch.tap()
+            XCTAssertTrue(app.buttons[item].firstMatch.waitForExistence(timeout: 5), item)
+            app.buttons[item].firstMatch.tap()
+        }
+        func expect(_ number: String) {
+            XCTAssertTrue(app.buttons[number].firstMatch.waitForExistence(timeout: 5), number)
+        }
+
+        // Pulled up at the end, the note gets a second page.
+        for _ in 1...4 { drag(0, -400) }
+        sleep(1)
+        shoot("y1 pulled up")
+        menu("좌우로 넘기기")
+        shoot("y2 one page at a time")
+        let added = app.buttons.matching(NSPredicate(format: "label MATCHES '[0-9]+ / [0-9]+'")).firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout: 5))
+        let count = try XCTUnwrap(Int(added.label.split(separator: " ").last ?? ""))
+        XCTAssertGreaterThan(count, 1)
+
+        app.buttons[added.label].firstMatch.tap()
+        app.buttons["1페이지"].firstMatch.tap()
+        expect("1 / \(count)")
+        drag(-400, 0)
+        expect("2 / \(count)")
+        shoot("y3 second page")
+        drag(400, 0)
+        expect("1 / \(count)")
+        // A short drag does not turn, and there is nothing before the first page.
+        drag(-60, 0)
+        drag(400, 0)
+        expect("1 / \(count)")
+        menu("이 페이지 뒤에 빈 페이지 추가")
+        expect("2 / \(count + 1)")
+        shoot("y4 added in between")
+        for number in 3...(count + 1) {
+            drag(-400, 0)
+            expect("\(number) / \(count + 1)")
+        }
+        drag(-500, 0)
+        expect("\(count + 2) / \(count + 2)")
+        shoot("y5 pulled to the side")
+
+        // The same while reading.
+        app.buttons["읽기"].firstMatch.tap()
+        sleep(2)
+        expect("\(count + 2) / \(count + 2)")
+        shoot("y6 reader")
+        drag(400, 0)
+        expect("\(count + 1) / \(count + 2)")
+        drag(-400, 0)
+        expect("\(count + 2) / \(count + 2)")
+        sleep(1)
+        drag(-500, 0)
+        expect("\(count + 3) / \(count + 3)")
+        shoot("y7 added while reading")
+        menu("위아래로 스크롤")
+        sleep(1)
+        shoot("y8 scrolled again")
+        app.buttons["펜"].firstMatch.tap()
     }
 
     func testPicksAFont() throws {

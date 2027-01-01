@@ -17,9 +17,120 @@ final class PageCanvas: PKCanvasView {
     private var fit: CGFloat?
     /// The point of the page between the two fingers when the pinch began.
     private var pinched = CGPoint.zero
+    /// The places of the pages in the note.
+    private(set) var frames: [CGRect] = []
+    /// Whether the pages are turned like those of a book. Then only one is shown, and scrolling ends at its edges.
+    private(set) var flips = false
+    /// The page that is shown then.
+    private(set) var page = 0 {
+        didSet {
+            let (page, onPage) = (page, onPage)
+            // Can come while SwiftUI is updating this view.
+            if page != oldValue { DispatchQueue.main.async { onPage(page) } }
+        }
+    }
+    var onPage: (Int) -> Void = { _ in }
+    /// The page to show once the pages have changed.
+    var wantedPage: Int?
+    /// Hide the pages before and after the one that is shown.
+    private let curtains = [UIView(), UIView()]
+    private var placedSize = CGSize.zero
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        fitWidth()
+        guard bounds.size != placedSize else { return }
+        placedSize = bounds.size
+        placePage()
+    }
+
+    /// The page in the middle of the screen.
+    var visiblePage: Int { flips ? page : position(at: pagePoint(at: CGPoint(x: 0, y: bounds.height / 2)).y) }
+
+    private func position(at y: CGFloat) -> Int { frames.lastIndex { $0.minY <= y } ?? 0 }
+
+    func setPages(_ frames: [CGRect], flips: Bool) {
+        guard frames != self.frames || flips != self.flips || wantedPage != nil else { return }
+        let page = visiblePage
+        self.frames = frames
+        self.flips = flips
+        self.page = min(page, max(frames.count - 1, 0))
+        placePage()
+        if let wantedPage { show(page: wantedPage) }
+        wantedPage = nil
+    }
+
+    /// How far up and down the page can be scrolled.
+    private var rows: ClosedRange<CGFloat> {
+        guard flips, frames.indices.contains(page) else { return 0...max(contentSize.height - bounds.height, 0) }
+        let top = frames[page].minY * zoomScale
+        return top...max(frames[page].maxY * zoomScale - bounds.height, top)
+    }
+
+    /// Keeps the other pages out of sight.
+    func placePage() {
+        curtains.forEach { $0.isHidden = !flips }
+        guard flips, frames.indices.contains(page) else {
+            if contentInset != .zero { contentInset = .zero }
+            return
+        }
+        let (x, y) = (contentOffset.x, contentOffset.y)
+        let (top, bottom) = (frames[page].minY * zoomScale, frames[page].maxY * zoomScale)
+        contentInset = UIEdgeInsets(top: -top, left: 0, bottom: bottom - contentSize.height, right: 0)
+        contentOffset = CGPoint(x: x, y: min(max(y, rows.lowerBound), rows.upperBound))
+        for (curtain, y) in zip(curtains, [top - bounds.height, bottom]) {
+            if curtain.superview == nil {
+                curtain.backgroundColor = .systemGray5
+                curtain.isUserInteractionEnabled = false
+                curtain.layer.zPosition = 10
+                addSubview(curtain)
+            }
+            curtain.frame = CGRect(x: -bounds.width, y: y, width: contentSize.width + bounds.width * 2, height: bounds.height)
+        }
+    }
+
+    func show(page new: Int) {
+        guard frames.indices.contains(new) else { return }
+        page = new
+        placePage()
+        setContentOffset(CGPoint(x: contentOffset.x, y: min(frames[new].minY * zoomScale, rows.upperBound)), animated: false)
+    }
+
+    /// Scrolls to a part of the note.
+    func reveal(_ place: CGRect, animated: Bool) {
+        var area = place.applying(CGAffineTransform(scaleX: zoomScale, y: zoomScale)).insetBy(dx: -40, dy: -80)
+        if flips, !frames.isEmpty {
+            page = position(at: place.midY)
+            placePage()
+            area = area.intersection(frames[page].applying(CGAffineTransform(scaleX: zoomScale, y: zoomScale)))
+        }
+        scrollRectToVisible(area, animated: animated)
+    }
+
+    /// Whether the page cannot be scrolled further to that side.
+    func isAtEdge(forward: Bool) -> Bool {
+        forward ? contentOffset.x >= contentSize.width - bounds.width - 1 : contentOffset.x <= 1
+    }
+
+    /// Slides to another page, from where the finger has dragged this one.
+    func turn(to new: Int, from distance: CGFloat) {
+        let side = new > page ? bounds.width : -bounds.width
+        let old = snapshotView(afterScreenUpdates: false)
+        if let old {
+            old.center = CGPoint(x: center.x + distance, y: center.y)
+            superview?.insertSubview(old, aboveSubview: self)
+        }
+        transform = .identity
+        show(page: new)
+        contentOffset.x = side > 0 ? 0 : max(contentSize.width - bounds.width, 0)
+        transform = CGAffineTransform(translationX: distance + side, y: 0)
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            old?.center.x = self.center.x - side
+            self.transform = .identity
+        } completion: { _ in old?.removeFromSuperview() }
+    }
+
+    private func fitWidth() {
         let newFit = min(bounds.width / pageSize.width, 1)
         guard newFit > 0, newFit != fit else { return }
         let isFirst = fit == nil
@@ -41,7 +152,13 @@ final class PageCanvas: PKCanvasView {
     }
 
     /// Zooms and puts a point of the page in the top left corner.
-    func show(_ point: CGPoint, zoom: CGFloat) { self.zoom(to: zoom, keeping: point, at: .zero) }
+    func show(_ point: CGPoint, zoom: CGFloat) {
+        if flips {
+            page = position(at: point.y)
+            placePage()
+        }
+        self.zoom(to: zoom, keeping: point, at: .zero)
+    }
 
     private func pagePoint(at point: CGPoint) -> CGPoint {
         CGPoint(x: (contentOffset.x + point.x) / zoomScale, y: (contentOffset.y + point.y) / zoomScale)
@@ -51,7 +168,7 @@ final class PageCanvas: PKCanvasView {
         zoomScale = min(max(scale, minimumZoomScale), maximumZoomScale)
         contentOffset = CGPoint(
             x: min(max(page.x * zoomScale - point.x, 0), max(contentSize.width - bounds.width, 0)),
-            y: min(max(page.y * zoomScale - point.y, 0), max(contentSize.height - bounds.height, 0))
+            y: min(max(page.y * zoomScale - point.y, rows.lowerBound), rows.upperBound)
         )
     }
 
@@ -70,6 +187,25 @@ final class PageCanvas: PKCanvasView {
         default:
             panGestureRecognizer.isEnabled = true
         }
+    }
+}
+
+/// Tells that pulling further past the last page adds a page.
+final class PullHint: UILabel {
+    /// `part` is how far it was pulled, 1 is enough.
+    func show(_ part: CGFloat, at place: CGPoint) {
+        isHidden = part < 0.15
+        guard !isHidden else { return }
+        text = part < 1 ? "더 당기면 새 페이지" : "놓으면 새 페이지 추가"
+        font = .preferredFont(forTextStyle: .subheadline)
+        textAlignment = .center
+        textColor = .white
+        backgroundColor = part < 1 ? .darkGray : .systemBlue
+        layer.cornerRadius = 18
+        layer.zPosition = 11
+        clipsToBounds = true
+        bounds.size = CGSize(width: intrinsicContentSize.width + 36, height: 36)
+        center = place
     }
 }
 
@@ -93,6 +229,12 @@ struct NoteCanvas: UIViewRepresentable {
     let paper: Paper
     let pdf: URL?
     let pdfOrder: [Int]?
+    let frames: [CGRect]
+    /// Whether the pages are turned to the side instead of scrolled.
+    let flips: Bool
+    let onPage: (Int) -> Void
+    /// Adds a page after the last one. Nil when the note cannot have more.
+    let onAddPage: (() -> Void)?
     /// The places found by a search, and which one is shown.
     let marks: [CGRect]
     let currentMark: Int
@@ -117,15 +259,19 @@ struct NoteCanvas: UIViewRepresentable {
         canvas.opensFitted = pdf != nil || pageCount != nil
         canvas.overrideUserInterfaceStyle = .light
         canvas.accessibilityIdentifier = "page"
+        canvas.alwaysBounceVertical = onAddPage != nil
+        canvas.onPage = onPage
         ref.view = canvas
         context.coordinator.showPages(on: canvas)
         context.coordinator.addTextLayer(to: canvas)
+        canvas.setPages(frames, flips: flips)
         return canvas
     }
 
     func updateUIView(_ canvas: PageCanvas, context: Context) {
         context.coordinator.parent = self
         context.coordinator.showPages(on: canvas)
+        canvas.setPages(frames, flips: flips)
         canvas.drawingPolicy = fingerDraws ? .anyInput : .pencilOnly
         // Setting the tool again would interrupt a stroke in progress.
         if context.coordinator.shownTools != tools {
@@ -197,6 +343,9 @@ struct NoteCanvas: UIViewRepresentable {
         private let shapeTap = UITapGestureRecognizer()
         /// A finger resting beside everything offers to paste there.
         private let pasteHold = UILongPressGestureRecognizer()
+        /// Turns the page with a finger, or with two while one finger writes.
+        private let turn = UIPanGestureRecognizer()
+        private let pullHint = PullHint()
         /// The corners a line can be joined to while it is dragged with the shape tool.
         private var vertices: [CGPoint] = []
         private var drawPage: (CGRect, CGContext) -> Void = { _, _ in }
@@ -251,11 +400,6 @@ struct NoteCanvas: UIViewRepresentable {
             canvas.pageSize = size
             canvas.contentSize = CGSize(width: size.width * scale, height: size.height * scale)
             layer.bounds = CGRect(origin: .zero, size: size)
-            if let old, size.height > old.size.height {
-                let bottom = max(canvas.contentSize.height - canvas.bounds.height, 0)
-                canvas.setContentOffset(
-                    CGPoint(x: canvas.contentOffset.x, y: min((old.size.height + Paper.gap) * scale, bottom)), animated: false)
-            }
         }
 
         /// Scaling then keeps the top left corner in place.
@@ -269,6 +413,7 @@ struct NoteCanvas: UIViewRepresentable {
             let scale = scrollView.zoomScale
             background?.transform = CGAffineTransform(scaleX: scale, y: scale)
             layer.transform = CGAffineTransform(scaleX: scale, y: scale)
+            (scrollView as? PageCanvas)?.placePage()
             scrollView.accessibilityValue = "\(Int((scale * 100).rounded()))%"
         }
 
@@ -326,6 +471,12 @@ struct NoteCanvas: UIViewRepresentable {
             pasteHold.allowedTouchTypes = shapeTap.allowedTouchTypes
             pasteHold.delegate = self
             canvas.addGestureRecognizer(pasteHold)
+            turn.addTarget(self, action: #selector(turned))
+            turn.allowedTouchTypes = shapeTap.allowedTouchTypes
+            turn.delegate = self
+            canvas.addGestureRecognizer(turn)
+            pullHint.isHidden = true
+            canvas.addSubview(pullHint)
             // Otherwise a palm that lands first keeps the Pencil's touches away from it.
             hold.requiresExclusiveTouchType = false
             canvas.addGestureRecognizer(hold)
@@ -346,6 +497,9 @@ struct NoteCanvas: UIViewRepresentable {
             canvas.addSubview(layer)
             canvas.panGestureRecognizer.require(toFail: pan)
             canvas.panGestureRecognizer.require(toFail: lasso)
+            canvas.panGestureRecognizer.require(toFail: turn)
+            turn.require(toFail: pan)
+            turn.require(toFail: lasso)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(keyboardShown), name: UIResponder.keyboardDidShowNotification, object: nil)
         }
@@ -394,7 +548,7 @@ struct NoteCanvas: UIViewRepresentable {
         /// Remembers the text here, because the finger may have left the handle once the drag is recognized.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             let point = touch.location(in: layer)
-            if gesture == shapeTap || gesture == pasteHold { return true }
+            if gesture == shapeTap || gesture == pasteHold || gesture == turn { return true }
             if gesture == tap {
                 tapWrites = touch.type == .pencil || parent.fingerDraws
                 return true
@@ -483,7 +637,55 @@ struct NoteCanvas: UIViewRepresentable {
             showPasteMenu(at: pasteHold.location(in: layer))
         }
 
+        /// How far over the last page it must be pulled to add one.
+        private static let pull: CGFloat = 100
+
+        @objc private func turned() {
+            guard let canvas = layer.superview as? PageCanvas else { return }
+            let (x, speed) = (turn.translation(in: canvas.superview).x, turn.velocity(in: canvas.superview).x)
+            let new = canvas.page + (x < 0 ? 1 : -1)
+            let exists = canvas.frames.indices.contains(new)
+            let pulled = x < 0 && !exists && parent.onAddPage != nil ? -x / (Self.pull * 2) : 0
+            switch turn.state {
+            case .began, .changed:
+                if turn.state == .began {
+                    pick([])
+                    parent.selected = nil
+                }
+                canvas.transform = CGAffineTransform(translationX: exists ? x : x * 0.4, y: 0)
+                showPull(pulled, on: canvas)
+            case .ended where exists && (abs(x) > canvas.bounds.width / 4 || abs(speed) > 500 && speed * x > 0):
+                canvas.turn(to: new, from: x)
+            default:
+                showPull(0, on: canvas)
+                UIView.animate(withDuration: 0.2) { canvas.transform = .identity }
+                if turn.state == .ended, pulled >= 1 { parent.onAddPage?() }
+            }
+        }
+
+        private func showPull(_ part: CGFloat, on canvas: UIScrollView) {
+            pullHint.show(part, at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.maxY - 70))
+        }
+
+        /// How far the page is pulled up beyond its end, where 1 adds a page.
+        private func pulledUp(_ canvas: UIScrollView) -> CGFloat {
+            guard !parent.flips, parent.onAddPage != nil else { return 0 }
+            let end = canvas.contentSize.height + canvas.adjustedContentInset.bottom - canvas.bounds.height
+            return (canvas.contentOffset.y - max(end, -canvas.adjustedContentInset.top)) / Self.pull
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !parent.flips else { return }
+            let part = scrollView.isTracking ? pulledUp(scrollView) : 0
+            if part > 0 || !pullHint.isHidden { showPull(part, on: scrollView) }
+        }
+
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            if gesture == turn {
+                guard let canvas = layer.superview as? PageCanvas else { return false }
+                let speed = turn.velocity(in: canvas)
+                return abs(speed.x) > abs(speed.y) * 1.5 && canvas.isAtEdge(forward: speed.x < 0)
+            }
             if gesture == pasteHold {
                 let point = pasteHold.location(in: layer)
                 return picked?.area.contains(point) != true && !isOnPickedHandle(point) && tape(at: point) == nil && text(at: point) == nil
@@ -633,6 +835,8 @@ struct NoteCanvas: UIViewRepresentable {
             for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
             lasso.isEnabled = editing == nil && (isPicking || isWriting)
             shapeTap.isEnabled = editing == nil && isWriting && !parent.fingerDraws
+            turn.isEnabled = editing == nil && parent.flips
+            turn.minimumNumberOfTouches = parent.fingerDraws ? 2 : 1
             pasteHold.isEnabled = editing == nil
                 && (isWriting && !parent.fingerDraws || isLassoing || isShaping || isTyping || isDrawingStructure)
             let drawing: [UITouch.TouchType] = parent.fingerDraws ? [.direct, .indirectPointer, .pencil] : [.pencil]
@@ -1076,6 +1280,9 @@ struct NoteCanvas: UIViewRepresentable {
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             if !decelerate { readVisiblePages() }
+            guard pulledUp(scrollView) >= 1 else { return }
+            showPull(0, on: scrollView)
+            parent.onAddPage?()
         }
 
         /// Adds shapes with the pen, ready to be moved and resized.

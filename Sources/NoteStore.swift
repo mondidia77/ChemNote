@@ -218,6 +218,7 @@ struct Note: Codable, Equatable, Identifiable {
     var pageCount: Int?
     var paper: Paper?
     /// The page of the PDF at each position, or nil while they are in the order of the file.
+    /// Below 0 it is an empty page, as large as the page `~number` of the file.
     var pdfOrder: [Int]?
     /// Nil outside of all folders.
     var folder: UUID?
@@ -233,8 +234,8 @@ struct Note: Codable, Equatable, Identifiable {
 
     var pageFrames: [CGRect] {
         guard let pageCount else {
-            let pdf = pdfSize == nil ? nil : PDFPages(url: pdfURL, order: pdfOrder)
-            return pdf?.frames ?? [CGRect(origin: .zero, size: size)]
+            let frames = pdfSize == nil ? nil : PDFPages.frames(of: pdfURL, order: pdfOrder)
+            return frames ?? [CGRect(origin: .zero, size: size)]
         }
         return (0..<pageCount).map {
             CGRect(x: 0, y: CGFloat($0) * (Paper.pageHeight + Paper.gap), width: size.width, height: Paper.pageHeight)
@@ -254,10 +255,12 @@ struct Note: Codable, Equatable, Identifiable {
         func page(at y: CGFloat) -> Int { frames.lastIndex { $0.minY <= y } ?? 0 }
         func down(_ distance: CGFloat) -> CGAffineTransform { CGAffineTransform(translationX: 0, y: distance) }
 
-        let strokes = Dictionary(grouping: drawing.strokes) { page(at: $0.renderBounds.midY) }
-        drawing = PKDrawing()
-        for (page, strokes) in strokes.sorted(by: { $0.key < $1.key }) {
-            drawing.append(PKDrawing(strokes: strokes).moved(by: down(shifts[page])))
+        if shifts.contains(where: { $0 != 0 }) {
+            let strokes = Dictionary(grouping: drawing.strokes) { page(at: $0.renderBounds.midY) }
+            drawing = PKDrawing(strokes: strokes.sorted { $0.key < $1.key }.flatMap { page, strokes in
+                // Making new strokes is slow.
+                shifts[page] == 0 ? strokes : Array(PKDrawing(strokes: strokes).moved(by: down(shifts[page])).strokes)
+            })
         }
         for index in formulas.indices {
             // A text can be on another page than the handwriting it came from.
@@ -281,10 +284,39 @@ struct Note: Codable, Equatable, Identifiable {
         }
     }
 
+    /// Notes made before there were pages stay one long page.
+    var canAddPages: Bool { pageCount != nil || pdfSize != nil }
+
+    /// Adds an empty page at a position. What comes after it moves down.
+    mutating func insertPage(at position: Int) {
+        let count = pageFrames.count
+        guard canAddPages, (0...count).contains(position) else { return }
+        if let pageCount {
+            self.pageCount = pageCount + 1
+        } else {
+            var order = pdfOrder ?? Array(0..<count)
+            let neighbor = order[max(position - 1, 0)]
+            order.append(neighbor < 0 ? neighbor : ~neighbor)
+            guard let bottom = PDFPages.frames(of: pdfURL, order: order)?.last?.maxY else { return }
+            pdfOrder = order
+            pdfSize = CGSize(width: notePageSize.width, height: bottom)
+        }
+        arrangePages(Array(0..<position) + [count] + Array(position..<count))
+    }
+
+    mutating func removeLastPage() {
+        guard canRemoveLastPage, let frame = pageFrames.last else { return }
+        if let pageCount {
+            self.pageCount = pageCount - 1
+        } else {
+            pdfOrder?.removeLast()
+            pdfSize?.height -= frame.height + Paper.gap
+        }
+    }
+
     /// Only an empty page can be removed, so nothing written is lost.
     var canRemoveLastPage: Bool {
-        guard let pageCount, pageCount > 1 else { return false }
-        let top = size.height - Paper.pageHeight
+        guard pageCount.map({ $0 > 1 }) ?? ((pdfOrder?.last ?? 0) < 0), let top = pageFrames.last?.minY else { return false }
         return !drawing.strokes.contains { $0.renderBounds.maxY > top }
             && !formulas.contains { max($0.layout?.frame.maxY ?? 0, $0.area?.maxY ?? 0) > top }
             && !(tapes ?? []).contains { $0.frame.maxY > top }
