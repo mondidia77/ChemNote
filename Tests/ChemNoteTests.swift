@@ -575,6 +575,64 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(note.drawing.strokes.first).renderBounds.minX, 200)
     }
 
+    func testMeasurePages() async throws {
+        func time<T>(_ name: String, _ work: () throws -> T) rethrows -> T {
+            let start = Date()
+            defer { print("MEASURE \(name): \(Int(Date().timeIntervalSince(start) * 1000)) ms") }
+            return try work()
+        }
+        for (pages, perPage) in [(10, 100), (40, 100), (100, 50)] {
+            func strokes(top: CGFloat) -> [PKStroke] {
+                (0..<perPage).map { n in
+                    let (x, y) = (CGFloat(100 + n % 10 * 110), top + CGFloat(100 + n / 10 * 90))
+                    let points = (0..<50).map { i in
+                        PKStrokePoint(
+                            location: CGPoint(x: x + CGFloat(i) * 1.5, y: y + sin(CGFloat(i) / 4) * 20), timeOffset: Double(i) * 0.01,
+                            size: CGSize(width: 4, height: 4), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+                    }
+                    return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSinceReferenceDate: Double(n) + Double(top) * 1000)))
+                }
+            }
+            let file = URL.temporaryDirectory.appending(path: "Measure\(pages).pdf")
+            try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).writePDF(to: file) { context in
+                for page in 0..<pages {
+                    context.beginPage()
+                    for line in 0..<50 {
+                        ("Page \(page) line \(line) benzene toluene caffeine dopamine phenol" as NSString)
+                            .draw(at: CGPoint(x: 40, y: 30 + line * 15), withAttributes: [.font: UIFont.systemFont(ofSize: 11)])
+                    }
+                }
+            }
+            let store = NoteStore()
+            let id = try XCTUnwrap(store.importPDF(file))
+            var note = try XCTUnwrap(store.notes.first { $0.id == id })
+            let frames = note.pageFrames
+            note.drawing = PKDrawing(strokes: frames.flatMap { strokes(top: $0.minY) })
+            print("MEASURE ---- \(pages) pages, \(note.drawing.strokes.count) strokes")
+            _ = time("pageFrames") { note.pageFrames }
+            _ = time("thumbnail first") { note.thumbnail(of: 0) }
+            _ = time("thumbnail second") { note.thumbnail(of: 1) }
+            _ = time("strokes") { note.drawing.strokes.contains { $0.renderBounds.maxY < 0 } }
+            let order = [1, 0] + Array(2..<pages)
+            var moved = note
+            time("arrangePages") { moved.arrangePages(order) }
+            _ = time("compare drawings") { moved.drawing != note.drawing }
+            let data = try time("encode") { try JSONEncoder().encode(moved) }
+            print("MEASURE bytes \(data.count)")
+            time("store binding set") { store.binding(for: note).wrappedValue = moved }
+            _ = time("reader content") { ReaderContent(note: moved) }
+            let canvas = PKCanvasView(frame: CGRect(x: 0, y: 0, width: 800, height: 1000))
+            let window = UIWindow(frame: canvas.frame)
+            window.addSubview(canvas)
+            window.isHidden = false
+            canvas.drawing = note.drawing
+            RunLoop.main.run(until: Date().addingTimeInterval(2))
+            time("canvas.drawing") { canvas.drawing = moved.drawing }
+            time("canvas next turn") { RunLoop.main.run(until: Date()) }
+            store.delete(moved)
+        }
+    }
+
     func testArrangesPagesAndExportsThem() throws {
         var note = sampleNote()
         note.title = "a/b"
