@@ -176,8 +176,13 @@ struct PDFReader: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ReaderView, context: Context) {
-        context.coordinator.parent = self
-        context.coordinator.reload()
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        // A new document makes SwiftUI update again, which never ends while it is still updating.
+        DispatchQueue.main.async { [weak coordinator] in
+            guard let coordinator, coordinator.parent.ref.reader === coordinator else { return }
+            coordinator.reload()
+        }
     }
 
     static func dismantleUIView(_ view: ReaderView, coordinator: Coordinator) {
@@ -279,8 +284,9 @@ struct PDFReader: UIViewRepresentable {
             view.layoutDocumentView()
             var point = CGPoint(x: canvas.contentOffset.x / canvas.zoomScale, y: canvas.contentOffset.y / canvas.zoomScale)
             let frames = content.pages.frames
-            let position = frames.lastIndex { $0.minY <= point.y } ?? 0
-            guard let page = content.document.page(at: position) else { return }
+            // The canvas rounds its offset, so the top of a page can seem to be on the page before.
+            let position = parent.flips ? canvas.visiblePage : frames.lastIndex { $0.minY <= point.y + 1 } ?? 0
+            guard frames.indices.contains(position), let page = content.document.page(at: position) else { return }
             point.y = min(max(point.y, frames[position].minY), frames[position].maxY - 1)
             view.go(to: PDFDestination(page: page, at: point.applying(content.pages.transform(at: position).inverted())))
             pageChanged()
