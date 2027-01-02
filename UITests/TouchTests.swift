@@ -1541,6 +1541,40 @@ final class TouchTests: XCTestCase {
         })
     }
 
+    /// Text that reaches over the upper edge of a page is not cut off behind the options of the tools.
+    func testShowsTextAboveThePageWhileTurning() throws {
+        let second = Paper.pageHeight + Paper.gap
+        let (app, _, shoot) = try open(
+            Note(
+                title: "Edge",
+                formulas: [-50, second - 26].map { Formula(text: "IIIIII", ink: PKDrawing(), origin: CGPoint(x: 160, y: $0), fontSize: 60) },
+                pageCount: 2, paper: .lined),
+            ["-flipsPages", "<true/>", "-fingerDraws", "<false/>"])
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        /// The number of black points in a strip between the undo buttons and the options.
+        func black(_ rows: ClosedRange<CGFloat>) -> Int {
+            let image = page.screenshot().image
+            let size = CGSize(width: 100, height: rows.upperBound - rows.lowerBound)
+            var bytes = [UInt8](repeating: 255, count: Int(size.width * size.height) * 4)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let strip = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(at: CGPoint(x: -130, y: -rows.lowerBound)) }
+            guard let picture = strip.cgImage, let context = CGContext(
+                data: &bytes, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: picture.width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return -1 }
+            context.draw(picture, in: CGRect(origin: .zero, size: size))
+            return stride(from: 0, to: bytes.count, by: 4).filter { bytes[$0] < 60 && bytes[$0 + 1] < 60 && bytes[$0 + 2] < 60 }.count
+        }
+        XCTAssertTrue(app.buttons["1 / 2"].firstMatch.waitForExistence(timeout: 5))
+        shoot("e1 first page")
+        XCTAssertGreaterThan(black(30...50), 20)
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.6)).press(
+            forDuration: 0.05, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6)), withVelocity: .default, thenHoldForDuration: 0.3)
+        XCTAssertTrue(app.buttons["2 / 2"].firstMatch.waitForExistence(timeout: 5))
+        shoot("e2 second page")
+        XCTAssertGreaterThan(black(48...54), 5)
+    }
+
     func testChoosesPaperAndColor() throws {
         let (app, point, shoot) = try open(Note(title: "Old"))
         app.buttons["노트 목록"].firstMatch.tap()

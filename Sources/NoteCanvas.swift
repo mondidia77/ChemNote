@@ -29,9 +29,12 @@ final class PageCanvas: PKCanvasView {
     private var fit: CGFloat?
     /// Empty space above the page, where the options of the tools float at first.
     static let margin: CGFloat = 56
-    private let head = UIView()
+    /// The paper goes on behind the options of the tools, instead of an empty strip. Below the writing, which can reach over the edge of the page.
+    let head = UIView()
+    /// Hides the end of the page before in that place.
+    private let headCover = UIView()
     var paperColor = UIColor.white {
-        didSet { head.backgroundColor = paperColor }
+        didSet { [head, headCover].forEach { $0.backgroundColor = paperColor } }
     }
     /// Called once the size is known, which the place shown depends on.
     var onFirstFit: () -> Void = {}
@@ -59,18 +62,19 @@ final class PageCanvas: PKCanvasView {
     private let steps = UndoManager()
     override var undoManager: UndoManager? { steps }
 
-    /// The paper goes on behind the options of the tools, instead of an empty strip.
     private func placeHead() {
-        if head.superview == nil {
-            head.backgroundColor = paperColor
-            head.isUserInteractionEnabled = false
-            insertSubview(head, at: 0)
+        if headCover.superview == nil {
+            [head, headCover].forEach { $0.isUserInteractionEnabled = false }
+            headCover.layer.zPosition = 10
+            addSubview(headCover)
         }
         let top = flips && frames.indices.contains(page) ? frames[page].minY * zoomScale : 0
-        // Above the curtain, which hides the page before.
-        head.layer.zPosition = flips ? 11 : 0
         let place = CGRect(x: 0, y: top - Self.margin, width: contentSize.width, height: Self.margin)
         if head.frame != place { head.frame = place }
+        // Not over the space between the pages.
+        let covered = CGRect(x: 0, y: place.minY, width: place.width, height: max(Self.margin - Paper.gap * zoomScale, 0))
+        if headCover.frame != covered { headCover.frame = covered }
+        headCover.isHidden = !flips || page == 0
     }
 
     override func layoutSubviews() {
@@ -124,7 +128,7 @@ final class PageCanvas: PKCanvasView {
         let (top, bottom) = (frames[page].minY * zoomScale, frames[page].maxY * zoomScale)
         contentInset = UIEdgeInsets(top: Self.margin - top, left: 0, bottom: bottom - contentSize.height, right: 0)
         contentOffset = CGPoint(x: x, y: min(max(y, rows.lowerBound), rows.upperBound))
-        for (curtain, y) in zip(curtains, [top - bounds.height, bottom]) {
+        for (curtain, y) in zip(curtains, [top - Self.margin - bounds.height, bottom]) {
             if curtain.superview == nil {
                 curtain.backgroundColor = .systemGray5
                 curtain.isUserInteractionEnabled = false
@@ -573,7 +577,8 @@ struct NoteCanvas: UIViewRepresentable {
             pinToOrigin(cardLayer)
             cardLayer.bounds = CGRect(origin: .zero, size: size)
             cardLayer.transform = view.transform
-            canvas.insertSubview(cardLayer, aboveSubview: view)
+            canvas.insertSubview(canvas.head, aboveSubview: view)
+            canvas.insertSubview(cardLayer, aboveSubview: canvas.head)
             canvas.pageSize = size
             canvas.contentSize = CGSize(width: size.width * scale, height: size.height * scale)
             layer.bounds = CGRect(origin: .zero, size: size)
