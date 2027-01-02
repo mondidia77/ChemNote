@@ -1700,15 +1700,15 @@ final class TouchTests: XCTestCase {
         point(250, 480).tap()
         shoot("t1 shape beside it")
         // Over the left side of the note, and let go with a tap beside it.
-        point(250, 480).press(forDuration: 0.05, thenDragTo: point(310, 200))
+        point(250, 480).press(forDuration: 0.05, thenDragTo: point(375, 300))
         shoot("t2 held over it")
         point(900, 560).tap()
         sleep(1)
         shoot("t3 below it")
         // Its visible part can still be taken.
-        point(280, 210).tap()
+        point(350, 300).tap()
         shoot("t4 taken again")
-        point(280, 210).press(forDuration: 0.05, thenDragTo: point(200, 480))
+        point(350, 300).press(forDuration: 0.05, thenDragTo: point(200, 480))
         point(900, 560).tap()
         sleep(1)
         shoot("t5 beside it again")
