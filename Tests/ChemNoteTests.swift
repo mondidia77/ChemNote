@@ -693,7 +693,7 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertGreaterThan(try pixel(of: XCTUnwrap(pdf.thumbnail(of: 0)), x: 5, y: 5)[0], 240)
         // Kept, because the document does not keep what draws on its pages.
         let reader = try XCTUnwrap(ReaderContent(note: pdf))
-        let read = try XCTUnwrap(reader.document.page(at: 2)).thumbnail(of: CGSize(width: 350, height: 175), for: .cropBox)
+        let read = draw(try XCTUnwrap(reader.document.page(at: 2)), size: CGSize(width: 350, height: 175))
         try withExtendedLifetime(reader) { XCTAssertLessThan(try pixel(of: read, x: 5, y: 5)[0], 60) }
     }
 
@@ -1324,15 +1324,7 @@ final class ChemNoteTests: XCTestCase {
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             let page = try XCTUnwrap(content.document.page(at: position))
-            let read = UIGraphicsImageRenderer(size: size, format: format).image { context in
-                UIColor.white.setFill()
-                context.fill(CGRect(origin: .zero, size: size))
-                let box = page.bounds(for: .cropBox)
-                let width = page.rotation % 180 == 0 ? box.width : box.height
-                context.cgContext.translateBy(x: 0, y: size.height)
-                context.cgContext.scaleBy(x: size.width / width, y: -size.width / width)
-                page.draw(with: .cropBox, to: context.cgContext)
-            }
+            let read = draw(page, size: size)
             let written = note.capture(frame)
             let both = UIGraphicsImageRenderer(size: CGSize(width: 720, height: size.height), format: format).image { _ in
                 read.draw(at: .zero)
@@ -1412,6 +1404,21 @@ final class ChemNoteTests: XCTestCase {
         tools.color = 0x123456
         tools.onDark = false
         XCTAssertEqual(tools.color, 0)
+    }
+
+    /// Like the reader, which does not use the thumbnails of PDFKit.
+    private func draw(_ page: PDFPage, size: CGSize) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let box = page.bounds(for: .cropBox)
+            let width = page.rotation % 180 == 0 ? box.width : box.height
+            context.cgContext.translateBy(x: 0, y: size.height)
+            context.cgContext.scaleBy(x: size.width / width, y: -size.width / width)
+            page.draw(with: .cropBox, to: context.cgContext)
+        }
     }
 
     private func pixel(of image: UIImage, x: Int, y: Int) throws -> [UInt8] {
