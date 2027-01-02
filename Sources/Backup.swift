@@ -16,7 +16,7 @@ private func post(_ form: [String: String], to url: String) -> URLRequest {
 /// The sign-in for Google Drive, made in the browser sheet of the system. The app never sees the password.
 enum GoogleAccount {
     /// Names this app to Google. It is not a secret.
-    static let clientID = ""
+    static let clientID = "1066090435015-oltckj57p7l8j7ujpsouirg0qg1651ik.apps.googleusercontent.com"
     private static let keychainName = "ChemNote.GoogleRefreshToken"
     private static var scheme: String { clientID.split(separator: ".").reversed().joined(separator: ".") }
     private static var redirect: String { scheme + ":/oauth2redirect" }
