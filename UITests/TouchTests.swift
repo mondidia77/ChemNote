@@ -19,7 +19,7 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x, dy: y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x, dy: y))
         }
         // Shown in the toolbar while a text is selected.
         let menus = app.buttons.matching(NSPredicate(format: "label == %@", "글꼴과 크기"))
@@ -97,7 +97,7 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x, dy: y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x, dy: y))
         }
         func shoot(_ name: String) {
             let shot = XCTAttachment(screenshot: app.screenshot())
@@ -161,7 +161,7 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x, dy: y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x, dy: y))
         }
         func shoot(_ name: String) {
             sleep(1)
@@ -246,7 +246,7 @@ final class TouchTests: XCTestCase {
         app.launch()
         let page = app.descendants(matching: .any)["page"].firstMatch
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x, dy: y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x, dy: y))
         }
         func shoot(_ name: String) {
             sleep(1)
@@ -442,7 +442,7 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x, dy: y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x, dy: y))
         }
         func shoot(_ name: String) {
             sleep(1)
@@ -531,7 +531,7 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x, dy: y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x, dy: y))
         }
         let pen = app.buttons["펜"].firstMatch
         if !pen.isSelected { pen.tap() }
@@ -787,7 +787,7 @@ final class TouchTests: XCTestCase {
         app.buttons["note"].firstMatch.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
-        start(of: page).withOffset(CGVector(dx: 430, dy: 230)).tap()
+        self.paperCorner(of: page).withOffset(CGVector(dx: 430, dy: 230)).tap()
         let font = app.descendants(matching: .any)["글꼴"].firstMatch
         XCTAssertTrue(font.waitForExistence(timeout: 5))
         font.tap()
@@ -841,7 +841,7 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         let scale = page.frame.width / 700
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x * scale, dy: y * scale))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x * scale, dy: y * scale))
         }
         // Not waiting for the page to be read, the menu comes when it is.
         point(105, 125).press(forDuration: 0.05, thenDragTo: point(230, 128))
@@ -874,7 +874,7 @@ final class TouchTests: XCTestCase {
             shot.lifetime = .keepAlways
             add(shot)
         }
-        let corner = start(of: page)
+        let corner = self.paperCorner(of: page)
         func place(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { corner.withOffset(CGVector(dx: x, dy: y)) }
         let tool = app.buttons["도형"].firstMatch
         if !tool.isSelected { tool.tap() }
@@ -946,7 +946,7 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func place(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x, dy: y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x, dy: y))
         }
         func shoot(_ name: String) {
             sleep(1)
@@ -1060,7 +1060,7 @@ final class TouchTests: XCTestCase {
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func place(_ point: CGPoint) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: point.x, dy: point.y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: point.x, dy: point.y))
         }
         func shoot(_ name: String) {
             sleep(1)
@@ -1173,7 +1173,7 @@ final class TouchTests: XCTestCase {
             XCTAssertTrue(counter.waitForExistence(timeout: 10))
             let page = app.descendants(matching: .any)["page"].firstMatch
             func draw(_ y: CGFloat, holds: Bool) {
-                let corner = start(of: page)
+                let corner = self.paperCorner(of: page)
                 let (from, to) = (corner.withOffset(CGVector(dx: 100, dy: y)), corner.withOffset(CGVector(dx: 400, dy: y + 15)))
                 if holds {
                     from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 1.5)
@@ -1224,7 +1224,7 @@ final class TouchTests: XCTestCase {
         pen.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 5))
-        let corner = start(of: page)
+        let corner = self.paperCorner(of: page)
         for (index, name) in ["볼펜", "만년필", "연필", "펜"].enumerated() {
             pen.tap()
             let kind = app.buttons.matching(NSPredicate(format: "label == %@", name))
@@ -1293,7 +1293,7 @@ final class TouchTests: XCTestCase {
         if !page.waitForExistence(timeout: 3) { app.buttons["펜"].firstMatch.tap() }
         XCTAssertTrue(page.waitForExistence(timeout: 10))
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            start(of: page).withOffset(CGVector(dx: x, dy: y))
+            self.paperCorner(of: page).withOffset(CGVector(dx: x, dy: y))
         }
         // Underlines the top edge of the red box, which must stay under the ink when zooming.
         let scale = page.frame.width / 700
@@ -1515,7 +1515,7 @@ final class TouchTests: XCTestCase {
     }
 
     /// The corner of the paper, below the space for the options of the tools.
-    private func start(of page: XCUIElement) -> XCUICoordinate {
+    private func paperCorner(of page: XCUIElement) -> XCUICoordinate {
         page.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 0, dy: 56))
     }
 
@@ -1530,7 +1530,7 @@ final class TouchTests: XCTestCase {
         app.buttons["note"].firstMatch.tap()
         let page = app.descendants(matching: .any)["page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10))
-        return (app, { start(of: page).withOffset(CGVector(dx: $0, dy: $1)) }, { name in
+        return (app, { self.paperCorner(of: page).withOffset(CGVector(dx: $0, dy: $1)) }, { name in
             sleep(1)
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = name
