@@ -80,6 +80,16 @@ final class TouchTests: XCTestCase {
         // It can still be put on the page.
         app.buttons.matching(identifier: "텍스트로 교체").element(boundBy: 1).tap()
         XCTAssertTrue(app.staticTexts["양쪽 원자 수가 다릅니다: O"].waitForNonExistence(timeout: 5))
+        // A single result leaves no empty space below it.
+        let replace = app.buttons.matching(identifier: "텍스트로 교체")
+        replace.firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(replace.count, 1)
+        XCTAssertGreaterThan(replace.firstMatch.frame.maxY, app.windows.firstMatch.frame.maxY - 60)
+        let single = XCTAttachment(screenshot: app.screenshot())
+        single.name = "f2 single result"
+        single.lifetime = .keepAlways
+        add(single)
     }
 
     /// The canvas hides the text view from the test, so the keyboard and the saved text are checked instead.

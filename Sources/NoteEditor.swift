@@ -42,6 +42,8 @@ struct NoteEditor: View {
     @State private var canvasPage = 0
     @State private var outlineEntries: [OutlineEntry] = []
     @State private var showingOutline = false
+    /// Of the conversions below the page.
+    @State private var resultsHeight: CGFloat = 0
     /// Where the pages are on the screen.
     @State private var pagesArea = CGRect.zero
 
@@ -293,35 +295,43 @@ struct NoteEditor: View {
 
     /// The conversions that are not on the page yet. The others have a menu there.
     private var formulaList: some View {
-        List {
-            ForEach(note.formulas.filter { $0.ink == nil }) { formula in
-                HStack(spacing: 20) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField("변환한 텍스트", text: binding(for: formula).text, axis: .vertical)
-                            .font(.title3)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                        if formula.isSentence != true {
-                            ForEach(formulaWarnings(formula.text), id: \.self) { warning in
-                                Label(warning, systemImage: "exclamationmark.triangle.fill")
-                                    .labelStyle(.titleAndIcon)
-                                    .font(.footnote)
-                                    .foregroundStyle(.orange)
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(note.formulas.filter { $0.ink == nil }) { formula in
+                    HStack(spacing: 20) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            TextField("변환한 텍스트", text: binding(for: formula).text, axis: .vertical)
+                                .font(.title3)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                            if formula.isSentence != true {
+                                ForEach(formulaWarnings(formula.text), id: \.self) { warning in
+                                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                        .labelStyle(.titleAndIcon)
+                                        .font(.footnote)
+                                        .foregroundStyle(.orange)
+                                }
                             }
                         }
+                        if formula.area != nil {
+                            Button("텍스트로 교체") { updatePage { $0.placeText(formula.id) } }
+                        }
+                        Button("복사", systemImage: "doc.on.doc") { perform(.copy, on: formula) }
+                        Button("삭제", systemImage: "trash", role: .destructive) { perform(.delete, on: formula) }
                     }
-                    if formula.area != nil {
-                        Button("텍스트로 교체") { updatePage { $0.placeText(formula.id) } }
-                    }
-                    Button("복사", systemImage: "doc.on.doc") { perform(.copy, on: formula) }
-                    Button("삭제", systemImage: "trash", role: .destructive) { perform(.delete, on: formula) }
+                    .buttonStyle(.borderless)
+                    .labelStyle(.iconOnly)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    Divider()
                 }
-                .buttonStyle(.borderless)
-                .labelStyle(.iconOnly)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { resultsHeight = $0 }
         }
-        .listStyle(.plain)
-        .frame(height: 180)
+        .scrollBounceBehavior(.basedOnSize)
+        // As high as the results, until they would take too much of the page.
+        .frame(height: min(resultsHeight, 180))
+        .background(Color(.systemBackground))
     }
 
     private func perform(_ action: TextAction, on formula: Formula) {
