@@ -849,6 +849,12 @@ final class TouchTests: XCTestCase {
         let toggle = app.switches["손가락으로 필기"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
+        app.swipeUp()
+        XCTAssertTrue(app.buttons["Google 계정으로 로그인"].waitForExistence(timeout: 5))
+        let settings = XCTAttachment(screenshot: app.screenshot())
+        settings.name = "b1 backup"
+        settings.lifetime = .keepAlways
+        add(settings)
         app.buttons["완료"].tap()
         app.buttons["note"].firstMatch.tap()
         let reader = app.descendants(matching: .any)["reader"].firstMatch

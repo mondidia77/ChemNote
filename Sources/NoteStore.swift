@@ -673,6 +673,23 @@ final class NoteStore {
         }
     }
 
+    /// Everything that is saved of a note, with the note itself last.
+    func files(of note: Note) -> [URL] {
+        (note.pdfSize == nil ? [] : [note.pdfURL]) + (note.cards ?? []).compactMap(\.photo).map(Card.photoURL) + [url(note)]
+    }
+
+    /// Adds a note from a backup.
+    func restore(_ note: Note, from data: Data) throws {
+        let file = url(note)
+        // It is not among the notes, so it could not be read. It is kept beside the good one.
+        if FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("unreadable-\(UUID().uuidString)"))
+        }
+        try data.write(to: file, options: .atomic)
+        notes.append(note)
+        notes.sort { $0.created > $1.created }
+    }
+
     /// Looks the note up by id, so a late write to a deleted note is ignored.
     func binding(for note: Note) -> Binding<Note> {
         Binding(

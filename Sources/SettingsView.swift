@@ -69,6 +69,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("끄면 Apple Pencil로만 필기하고, 한 손가락으로 화면을 움직입니다.")
                 }
+                BackupSection()
                 if !ShapeLog.lines.isEmpty {
                     Section {
                         ForEach(Array(ShapeLog.lines.enumerated()), id: \.offset) { Text($0.element).font(.footnote.monospacedDigit()) }

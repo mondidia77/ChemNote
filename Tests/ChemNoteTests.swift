@@ -1,3 +1,4 @@
+import CryptoKit
 import PDFKit
 import PencilKit
 import SwiftUI
@@ -620,6 +621,58 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(note.pageFrames.map(\.height), [700, 2000])
         note.arrangePages([1, 0])
         XCTAssertEqual(note.pdfOrder, [0, 1])
+    }
+
+    func testBacksUpAndRestoresNotes() async throws {
+        FakeDrive.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FakeDrive.self]
+        let backup = Backup(drive: Drive(session: URLSession(configuration: configuration), token: { "token" }))
+
+        let store = NoteStore()
+        let folder = Folder(name: "backup")
+        store.save(folder)
+        let file = URL.temporaryDirectory.appending(path: "backup.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 700, height: 350)).writePDF(to: file) { $0.beginPage() }
+        let id = try XCTUnwrap(store.importPDF(file, in: folder.id))
+        let kept = store.add()
+        let photo = UUID()
+        try Data("photo".utf8).write(to: Card.photoURL(photo))
+        var note = try XCTUnwrap(store.notes.first { $0.id == id })
+        note.cards = [Card(frame: CGRect(x: 0, y: 0, width: 10, height: 10), photo: photo)]
+        store.binding(for: note).wrappedValue = note
+
+        await backup.restore(to: store)
+        XCTAssertNotNil(backup.error, "there is no backup yet")
+        await backup.backUp(store)
+        XCTAssertNil(backup.error)
+        XCTAssertEqual(FakeDrive.files.values.first { $0.name == "\(photo.uuidString).photo" }?.data, Data("photo".utf8))
+        XCTAssertNotNil(FakeDrive.files.values.first { $0.name == "\(id.uuidString).pdf" })
+        // Only what changed is sent again, in the place of the old one.
+        let (uploads, count) = (FakeDrive.uploads, FakeDrive.files.count)
+        store.notes.first { $0.id == kept }.map { store.binding(for: $0).wrappedValue.title = "in the backup" }
+        await backup.backUp(store)
+        XCTAssertEqual(FakeDrive.files.count, count)
+        XCTAssertNotNil(FakeDrive.files.values.first { String(decoding: $0.data, as: UTF8.self).contains("in the backup") })
+        XCTAssertLessThan(FakeDrive.uploads - uploads, uploads)
+
+        // As on a new iPad, where one note is newer than its backup.
+        let pdf = try Data(contentsOf: note.pdfURL)
+        store.delete(note)
+        store.delete(folder)
+        try FileManager.default.removeItem(at: Card.photoURL(photo))
+        store.notes.first { $0.id == kept }.map { store.binding(for: $0).wrappedValue.title = "newer" }
+        await backup.restore(to: store)
+        XCTAssertNil(backup.error)
+        // Read from the disk again.
+        let fresh = NoteStore()
+        defer { for note in fresh.notes where [id, kept].contains(note.id) { fresh.delete(note) } }
+        XCTAssertEqual(fresh.notes.first { $0.id == id }?.cards?.first?.photo, photo)
+        XCTAssertEqual(try Data(contentsOf: note.pdfURL), pdf)
+        XCTAssertEqual(try Data(contentsOf: Card.photoURL(photo)), Data("photo".utf8))
+        XCTAssertEqual(fresh.notes.first { $0.id == kept }?.title, "newer")
+        XCTAssertEqual(fresh.notes(in: folder.id).map(\.id), [id])
+        fresh.delete(folder)
     }
 
     func testAddsEmptyPagesInBetween() throws {
@@ -1755,4 +1808,68 @@ final class ChemNoteTests: XCTestCase {
         if let match = view as? T { return match }
         return view.subviews.lazy.compactMap { self.find(type, in: $0) }.first
     }
+}
+
+/// Answers like Google Drive, from memory.
+private final class FakeDrive: URLProtocol {
+    static var files: [String: (name: String, parent: String, data: Data)] = [:]
+    static var uploads = 0
+
+    static func reset() { (files, uploads) = ([:], 0) }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        // URLSession keeps the requests apart, but not on the main thread.
+        DispatchQueue.main.async { self.answer() }
+    }
+
+    private func answer() {
+        let url = request.url!
+        let query = Dictionary(
+            (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
+        let id = url.pathComponents.last!
+        var (headers, reply) = ([String: String](), Data())
+        func json(_ object: Any) -> Data { try! JSONSerialization.data(withJSONObject: object) }
+        func sum(_ data: Data) -> String { Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let sent = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        XCTAssertTrue(request.httpMethod == "PUT" || request.value(forHTTPHeaderField: "Authorization") == "Bearer token")
+        switch (request.httpMethod!, url.path.hasPrefix("/upload/drive")) {
+        case ("GET", _) where query["alt"] == "media":
+            reply = Self.files[id]!.data
+        case ("GET", _):
+            let parent = query["q"]!.contains("in parents") ? query["q"]!.components(separatedBy: "'")[1] : ""
+            reply = json(["files": Self.files.filter { $0.value.parent == parent }.map {
+                ["id": $0.key, "name": $0.value.name, "md5Checksum": sum($0.value.data)]
+            }])
+        case ("POST", false):
+            Self.files["folder"] = (sent!["name"] as! String, "", Data())
+            reply = json(["id": "folder", "name": "folder"])
+        case ("POST", true):
+            let new = UUID().uuidString
+            Self.files[new] = (sent!["name"] as! String, (sent!["parents"] as! [String])[0], Data())
+            headers["Location"] = "https://upload.test/" + new
+        case ("PATCH", true):
+            headers["Location"] = "https://upload.test/" + id
+        default:
+            Self.files[id]!.data = body
+            Self.uploads += 1
+        }
+        client?.urlProtocol(
+            self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!,
+            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: reply)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private lazy var body: Data = {
+        guard let stream = request.httpBodyStream else { return request.httpBody ?? Data() }
+        stream.open()
+        defer { stream.close() }
+        var (data, buffer) = (Data(), [UInt8](repeating: 0, count: 65536))
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { data.append(contentsOf: buffer[..<count]) }
+        return data
+    }()
 }

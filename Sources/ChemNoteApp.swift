@@ -61,6 +61,7 @@ struct NoteList: View {
             }
         }
         .background(LightStatusBar())
+        .environment(store)
         .alert("이름 변경", isPresented: .isPresent($renaming), presenting: renaming) { note in
             TextField("이름", text: $newTitle)
             Button("저장") { store.binding(for: note).wrappedValue.title = newTitle }

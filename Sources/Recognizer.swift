@@ -308,15 +308,23 @@ private func answer(in data: Data, from provider: Provider) throws -> Data {
 }
 
 enum APIKey {
-    private static func query(_ provider: Provider) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "ChemNote.\(provider.name)APIKey"
-        ]
+    private static func name(_ provider: Provider) -> String { "ChemNote.\(provider.name)APIKey" }
+
+    static func load(for provider: Provider) -> String? { Keychain.load(name(provider)) }
+
+    static func delete(for provider: Provider) { Keychain.delete(name(provider)) }
+
+    static func save(_ key: String, for provider: Provider) throws { try Keychain.save(key, as: name(provider)) }
+}
+
+/// Short secrets that stay on this iPad.
+enum Keychain {
+    private static func query(_ name: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: name]
     }
 
-    static func load(for provider: Provider) -> String? {
-        var search = query(provider)
+    static func load(_ name: String) -> String? {
+        var search = query(name)
         search[kSecReturnData as String] = true
         var item: CFTypeRef?
         guard SecItemCopyMatching(search as CFDictionary, &item) == errSecSuccess,
@@ -324,14 +332,14 @@ enum APIKey {
         return String(data: data, encoding: .utf8)
     }
 
-    static func delete(for provider: Provider) {
-        SecItemDelete(query(provider) as CFDictionary)
+    static func delete(_ name: String) {
+        SecItemDelete(query(name) as CFDictionary)
     }
 
-    static func save(_ key: String, for provider: Provider) throws {
-        delete(for: provider)
-        var entry = query(provider)
-        entry[kSecValueData as String] = Data(key.utf8)
+    static func save(_ secret: String, as name: String) throws {
+        delete(name)
+        var entry = query(name)
+        entry[kSecValueData as String] = Data(secret.utf8)
         entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let status = SecItemAdd(entry as CFDictionary, nil)
         guard status == errSecSuccess else {
