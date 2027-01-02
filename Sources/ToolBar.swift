@@ -63,6 +63,10 @@ struct ToolSettings: Codable, Equatable {
     var highlighterWidth = 1
     /// The colors to choose from with one tap.
     var penColors = [0x000000, 0x0A5CFF, 0xE5202B, 0x1E8E3E]
+    /// Whether the note has dark paper, on which the pen has other colors. Black is for the sticky notes there.
+    var onDark = false
+    var darkPenColor = 0xFFFFFF
+    var darkPenColors = [0xFFFFFF, 0x5AA9FF, 0xFF6961, 0x5FD38D, 0x000000]
     var highlighterColors = [0xFFD60A, 0x30D158, 0xFF6FAE, 0x64D2FF]
     /// The three widths to choose from, as multiples of the ink's default width.
     var penWidths = [0.6, 1, 2.2]
@@ -90,10 +94,16 @@ struct ToolSettings: Codable, Equatable {
         }
     }
 
+    /// The color of the pen on the paper of the note.
+    var ink: Int {
+        get { onDark ? darkPenColor : penColor }
+        set { if onDark { darkPenColor = newValue } else { penColor = newValue } }
+    }
+
     /// Color and width of the current tool. Only used for the pen and the highlighter.
     var color: Int {
-        get { kind == .highlighter ? highlighterColor : penColor }
-        set { if kind == .highlighter { highlighterColor = newValue } else { penColor = newValue } }
+        get { kind == .highlighter ? highlighterColor : ink }
+        set { if kind == .highlighter { highlighterColor = newValue } else { ink = newValue } }
     }
     var width: Int {
         get { kind == .eraser ? eraserWidth : kind == .highlighter ? highlighterWidth : penWidth }
@@ -128,14 +138,15 @@ struct ToolSettings: Codable, Equatable {
     }
 
     var presets: [Int] {
-        get { kind == .highlighter ? highlighterColors : penColors }
-        set { if kind == .highlighter { highlighterColors = newValue } else { penColors = newValue } }
+        get { kind == .highlighter ? highlighterColors : onDark ? darkPenColors : penColors }
+        set { if kind == .highlighter { highlighterColors = newValue } else if onDark { darkPenColors = newValue } else { penColors = newValue } }
     }
 
     static func name(of color: Int) -> String {
         let names = [
             0xFFD60A: "노랑", 0x30D158: "초록", 0xFF6FAE: "분홍", 0x64D2FF: "하늘",
-            0x000000: "검정", 0x0A5CFF: "파랑", 0xE5202B: "빨강", 0x1E8E3E: "초록"
+            0x000000: "검정", 0x0A5CFF: "파랑", 0xE5202B: "빨강", 0x1E8E3E: "초록",
+            0xFFFFFF: "하양", 0x5AA9FF: "파랑", 0xFF6961: "빨강", 0x5FD38D: "초록"
         ]
         return names[color] ?? String(format: "내 색 %06X", color)
     }
@@ -421,7 +432,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     }
 
     private var inkColor: Color {
-        Color(hex: settings.usesHighlighter ? settings.highlighterColor : settings.penColor)
+        Color(hex: settings.usesHighlighter ? settings.highlighterColor : settings.ink)
     }
 
     private var penMenu: some View {
@@ -591,7 +602,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                                 path.addLines(part.points)
                             }
                         }
-                        .stroke(Color(hex: settings.penColor), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                        .stroke(Color(hex: settings.ink == 0xFFFFFF ? 0 : settings.ink), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
                         .frame(width: 32, height: 32)
                         Text(shape.name).font(.footnote)
                     }
@@ -615,7 +626,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                         let isOn = settings.pen == pen.type
                         Button { settings.pen = pen.type } label: {
                             VStack(spacing: 6) {
-                                PenIcon(type: pen.type, color: Color(hex: pen.type == .marker ? settings.highlighterColor : settings.penColor))
+                                PenIcon(type: pen.type, color: Color(hex: pen.type == .marker ? settings.highlighterColor : settings.ink))
                                 Text(pen.name).font(.footnote)
                             }
                             .frame(width: 60, height: 64)
@@ -634,6 +645,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
             }
             Capsule()
                 .fill(settings.kind == .eraser ? .gray : Color(hex: settings.color))
+                .stroke(Color(.systemGray3), lineWidth: settings.color == 0xFFFFFF ? 1 : 0)
                 .frame(height: settings.points)
                 .frame(height: settings.widthRange.upperBound)
             Slider(value: $settings.points, in: settings.widthRange) { Text("두께") }
@@ -652,7 +664,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                         .stroke(.white.opacity(0.35), lineWidth: 1)
                         .overlay {
                             if isOn {
-                                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 1)
+                                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(color == 0xFFFFFF ? .black : .white).shadow(radius: 1)
                             }
                         }
                 }
@@ -818,7 +830,7 @@ private struct FreeDrag: UIGestureRecognizerRepresentable {
 }
 
 /// The system's colors.
-private struct ColorPane: UIViewControllerRepresentable {
+struct ColorPane: UIViewControllerRepresentable {
     let color: Int
     let onPick: (Int) -> Void
     let onDone: () -> Void

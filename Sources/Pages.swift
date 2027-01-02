@@ -9,9 +9,13 @@ extension Tape {
 extension Formula {
     var inkColor: UIColor { color.map { UIColor(Color(hex: $0)) } ?? .black }
 
+    /// Without a color of its own it is white on dark paper.
+    func inkColor(onDark: Bool) -> UIColor { onDark && color ?? 0 == 0 ? .white : inkColor }
+
     /// Draws the text at its place on the page.
-    func draw() {
+    func draw(onDark: Bool = false) {
         guard let layout else { return }
+        let inkColor = self.inkColor(onDark: onDark)
         if let structure { return structure.draw(in: layout.frame, fontSize: layout.fontSize, ink: inkColor) }
         (text as NSString).draw(
             with: layout.frame, options: .usesLineFragmentOrigin,
@@ -19,7 +23,51 @@ extension Formula {
     }
 }
 
+extension PKDrawing {
+    /// With black ink in white on dark paper, or white ink in black on light paper, but not what lies on one of the cards.
+    func inked(onDark: Bool, except cards: [Card]? = nil) -> PKDrawing {
+        let (old, new) = onDark ? (0x000000, 0xFFFFFF) : (0xFFFFFF, 0x000000)
+        var (all, hasChanged) = (strokes, false)
+        for index in all.indices where all[index].ink.inkType != .marker && Color(all[index].ink.color).hex == old {
+            guard !liesOnCard(all[index].renderBounds, in: cards) else { continue }
+            all[index] = all[index].painted(new)
+            hasChanged = true
+        }
+        return hasChanged ? PKDrawing(strokes: all) : self
+    }
+
+    /// With light ink in black, to be read on white.
+    var readable: PKDrawing {
+        PKDrawing(strokes: strokes.map { stroke in
+            let color = Color(stroke.ink.color).hex
+            let isLight = [color >> 16, color >> 8, color].allSatisfy { $0 & 0xFF > 0xB0 }
+            return stroke.ink.inkType != .marker && isLight ? stroke.painted(0) : stroke
+        })
+    }
+}
+
 extension Note {
+    /// Changes the paper. Writing in black would not be seen on dark paper, so it becomes white there, and black again on light paper.
+    mutating func setPaper(_ paper: Paper, color: Int) {
+        let wasDark = isDark
+        self.paper = paper
+        paperColor = color == Paper.white ? nil : color
+        guard isDark != wasDark else { return }
+        let (nowDark, old) = (isDark, cards)
+        func change(_ text: inout Formula) {
+            text.ink = text.ink?.inked(onDark: nowDark)
+            if !nowDark, text.color == 0xFFFFFF { text.color = nil }
+        }
+        drawing = drawing.inked(onDark: nowDark, except: old)
+        for index in formulas.indices where formulas[index].layout.map({ liesOnCard($0.frame, in: old) }) != true { change(&formulas[index]) }
+        for index in old?.indices ?? 0..<0 {
+            cards?[index].inkBelow = old?[index].inkBelow?.inked(onDark: nowDark)
+            guard var texts = old?[index].textsBelow else { continue }
+            for text in texts.indices { change(&texts[text]) }
+            cards?[index].textsBelow = texts
+        }
+    }
+
     /// Draws a page or a part of the note as it looks in the editor, with its corner at the origin of the current context.
     private func draw(_ frame: CGRect, of pdf: PDFPages?, in context: CGContext, inkScale: CGFloat) {
         context.saveGState()
@@ -29,14 +77,14 @@ extension Note {
         if let pdf {
             pdf.draw(frame, in: context)
         } else {
-            (paper ?? .plain).draw(frame, in: context, size: size, pageCount: pageCount ?? 1)
+            (paper ?? .plain).draw(frame, in: context, size: size, pageCount: pageCount ?? 1, color: paperColor ?? Paper.white)
         }
         drawWriting(frame, in: context, inkScale: inkScale)
     }
 
     /// Draws the cards, handwriting, texts and tapes in a part of the note. The context must be the current one and have the origin of the note.
     func drawWriting(_ frame: CGRect, in context: CGContext, inkScale: CGFloat) {
-        for card in cards ?? [] where !card.isFolded { card.drawOnPage(in: frame, scale: inkScale) }
+        for card in cards ?? [] where !card.isFolded { card.drawOnPage(in: frame, scale: inkScale, onDark: isDark) }
         if drawing.strokes.contains(where: { $0.renderBounds.intersects(frame) }) {
             drawing.ink(in: frame, scale: inkScale).draw(in: frame)
         }
@@ -45,10 +93,10 @@ extension Note {
             context.saveGState()
             context.addPath(uncovered(frame, by: notes(over: layout.frame, in: cards)))
             context.clip()
-            formula.draw()
+            formula.draw(onDark: isDark && !liesOnCard(layout.frame, in: cards))
             context.restoreGState()
         }
-        for card in cards ?? [] where card.isFolded { card.drawOnPage(in: frame, scale: inkScale) }
+        for card in cards ?? [] where card.isFolded { card.drawOnPage(in: frame, scale: inkScale, onDark: isDark) }
         context.setFillColor(Tape.color.cgColor)
         for tape in tapes ?? [] where tape.isHiding { context.fill(tape.frame) }
     }
@@ -57,7 +105,8 @@ extension Note {
 
     /// The empty pages of a note without a PDF, for the reader. Written once for each kind and number of pages.
     func paperPDF() throws -> URL {
-        let empty = Note(title: "Paper \((paper ?? .plain).rawValue) \(pageCount ?? 0)", pageCount: pageCount, paper: paper)
+        let empty = Note(
+            title: "Paper \((paper ?? .plain).rawValue) \(paperColor ?? Paper.white) \(pageCount ?? 0)", pageCount: pageCount, paper: paper, paperColor: paperColor)
         let file = URL.temporaryDirectory.appending(path: "\(empty.title).pdf")
         return try FileManager.default.fileExists(atPath: file.path) ? file : empty.writePDF()
     }

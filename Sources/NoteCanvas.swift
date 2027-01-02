@@ -30,6 +30,9 @@ final class PageCanvas: PKCanvasView {
     /// Empty space above the page, where the options of the tools float at first.
     static let margin: CGFloat = 56
     private let head = UIView()
+    var paperColor = UIColor.white {
+        didSet { head.backgroundColor = paperColor }
+    }
     /// Called once the size is known, which the place shown depends on.
     var onFirstFit: () -> Void = {}
     /// The point of the page between the two fingers when the pinch began.
@@ -59,7 +62,7 @@ final class PageCanvas: PKCanvasView {
     /// The paper goes on behind the options of the tools, instead of an empty strip.
     private func placeHead() {
         if head.superview == nil {
-            head.backgroundColor = .white
+            head.backgroundColor = paperColor
             head.isUserInteractionEnabled = false
             insertSubview(head, at: 0)
         }
@@ -361,6 +364,9 @@ struct NoteCanvas: UIViewRepresentable {
     let pageSize: CGSize
     let pageCount: Int?
     let paper: Paper
+    let paperColor: Int
+    /// Whether what has no color of its own is white.
+    let isDark: Bool
     let pdf: URL?
     let pdfOrder: [Int]?
     let frames: [CGRect]
@@ -444,7 +450,7 @@ struct NoteCanvas: UIViewRepresentable {
         var parent: NoteCanvas
         var shownTools: ToolSettings?
         private var background: PageBackground?
-        private var shownPages: (size: CGSize, paper: Paper, order: [Int]?)?
+        private var shownPages: (size: CGSize, paper: Paper, color: Int, order: [Int]?)?
         private var labels: [UUID: TextLabel] = [:]
         private let layer: TextLayer
         private let outline = SelectionOutline()
@@ -538,10 +544,13 @@ struct NoteCanvas: UIViewRepresentable {
 
         /// Puts the paper or PDF behind the ink, again when a page is added or the paper changes.
         func showPages(on canvas: PageCanvas) {
-            let (size, paper) = (parent.pageSize, parent.paper)
+            let (size, paper, color) = (parent.pageSize, parent.paper, parent.paperColor)
             let old = shownPages
-            guard old == nil || old?.size != size || old?.paper != paper || old?.order != parent.pdfOrder else { return }
-            shownPages = (size, paper, parent.pdfOrder)
+            guard old == nil || old?.size != size || old?.paper != paper || old?.color != color || old?.order != parent.pdfOrder else { return }
+            shownPages = (size, paper, color, parent.pdfOrder)
+            // What the cards cover can have another color now.
+            shownCards = []
+            canvas.paperColor = parent.pdf == nil ? UIColor(Color(hex: color)) : .white
             pick([])
             pdfPages = nil
             let view: PageBackground
@@ -551,8 +560,8 @@ struct NoteCanvas: UIViewRepresentable {
                 view = PageBackground(size: size) { pages.draw($0, in: $1) }
             } else {
                 let count = parent.pageCount ?? 1
-                drawPage = { paper.draw($0, in: $1, size: size, pageCount: count) }
-                view = PageBackground(size: size) { paper.draw($0, in: $1, size: size, pageCount: count) }
+                drawPage = { paper.draw($0, in: $1, size: size, pageCount: count, color: color) }
+                view = PageBackground(size: size) { paper.draw($0, in: $1, size: size, pageCount: count, color: color) }
             }
             pinToOrigin(view)
             let scale = canvas.zoomScale
@@ -1064,7 +1073,7 @@ struct NoteCanvas: UIViewRepresentable {
             let view = UITextView()
             view.text = before.text
             view.font = before.font(size: layout.fontSize)
-            view.textColor = before.inkColor
+            view.textColor = ink(of: before, at: layout.frame)
             view.backgroundColor = .clear
             view.textContainerInset = .zero
             view.textContainer.lineFragmentPadding = 0
@@ -1130,7 +1139,7 @@ struct NoteCanvas: UIViewRepresentable {
             format.scale = canvas.traitCollection.displayScale * canvas.zoomScale
             let picture = UIGraphicsImageRenderer(bounds: area, format: format).image { context in
                 drawPage(area, context.cgContext)
-                shownCards.forEach { $0.drawOnPage(in: area, scale: format.scale) }
+                shownCards.forEach { $0.drawOnPage(in: area, scale: format.scale, onDark: parent.isDark) }
                 // Without the stroke, which is only added once it is finished.
                 canvas.drawing.ink(in: area, scale: format.scale).draw(in: area)
             }
@@ -1391,7 +1400,7 @@ struct NoteCanvas: UIViewRepresentable {
                     let format = UIGraphicsImageRendererFormat()
                     format.scale = 3
                     let view = UIImageView(image: UIGraphicsImageRenderer(bounds: area, format: format).image { _ in
-                        card.drawBelow(in: area, scale: 3)
+                        card.drawBelow(in: area, scale: 3, onDark: parent.isDark)
                     })
                     view.frame = area
                     cardLayer.addSubview(view)
@@ -1812,7 +1821,7 @@ struct NoteCanvas: UIViewRepresentable {
                     let view = UIImageView(image: UIGraphicsImageRenderer(bounds: picked.area, format: format).image { _ in
                         pickedCards.forEach { $0.draw(in: $0.shown) }
                         ink.ink(in: picked.area, scale: 2).draw(in: picked.area)
-                        pickedTexts.forEach { $0.draw() }
+                        pickedTexts.forEach { $0.draw(onDark: parent.isDark && !liesOnCard($0.layout?.frame ?? .null, in: parent.cards)) }
                     })
                     view.frame = picked.area
                     view.layer.zPosition = 3
@@ -2028,7 +2037,7 @@ struct NoteCanvas: UIViewRepresentable {
                     parent.selected = picked.texts.last
                 }
             }
-            guard let data = UIPasteboard.general.data(forPasteboardType: Self.inkType), let ink = try? PKDrawing(data: data) else {
+            guard let data = UIPasteboard.general.data(forPasteboardType: Self.inkType), let copied = try? PKDrawing(data: data) else {
                 // From another app.
                 if let text = UIPasteboard.general.string, !text.allSatisfy(\.isWhitespace), let formula = typed(text, at: pastePoint) {
                     add(PKDrawing(), [formula], to: canvas.drawing)
@@ -2041,6 +2050,8 @@ struct NoteCanvas: UIViewRepresentable {
                 .flatMap { try? JSONDecoder().decode([Card].self, from: $0) } ?? [])
                 // The picture may be gone with the note it was copied from.
                 .filter { $0.photo.map { FileManager.default.fileExists(atPath: Card.photoURL($0).path) } ?? true }
+            // Copied from paper of another color, perhaps.
+            let ink = parent.pdf == nil ? copied.inked(onDark: parent.isDark, except: cards) : copied
             let places = ink.strokes.map(\.renderBounds) + texts.compactMap { $0.layout?.frame } + cards.map(\.shown)
             let area = places.reduce(CGRect.null) { $0.union($1) }
             guard !area.isNull else { return }
@@ -2075,6 +2086,10 @@ struct NoteCanvas: UIViewRepresentable {
             }
             change(drawing.appending(ink), texts: Dictionary(uniqueKeysWithValues: texts.map { ($0.id, $0 as Formula?) }))
             pick(Array(drawing.strokes.count..<drawing.strokes.count + ink.strokes.count), texts: texts.map(\.id))
+        }
+
+        private func ink(of text: Formula, at place: CGRect) -> UIColor {
+            text.inkColor(onDark: parent.isDark && !liesOnCard(place, in: parent.cards))
         }
 
         /// The canvas only records its own strokes for undo. Of the texts only the changed ones are given, nil removes one.
@@ -2261,7 +2276,7 @@ struct NoteCanvas: UIViewRepresentable {
                 label.structure = formula.structure
                 label.text = formula.text
                 label.font = formula.font(size: layout.fontSize)
-                label.textColor = formula.inkColor
+                label.textColor = ink(of: formula, at: layout.frame)
                 label.frame = layout.frame
                 label.isHidden = formula.id == editing?.before.id
                 if let editing, label.isHidden {
@@ -2467,7 +2482,7 @@ extension PKDrawing {
     @MainActor
     func png(of area: CGRect) -> Data {
         let scale = 1600 / max(area.width, area.height)
-        let ink = self.ink(in: area, scale: scale)
+        let ink = readable.ink(in: area, scale: scale)
         let page = CGRect(x: 0, y: 0, width: area.width * scale, height: area.height * scale)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

@@ -49,7 +49,7 @@ private func readLines(_ strokes: [PKStroke], on page: CGRect = .infinite, asSen
     let ink = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
     let area = ink.insetBy(dx: -30, dy: -30).intersection(page)
     guard !area.isEmpty else { return [] }
-    let picture = PKDrawing(strokes: strokes).ink(in: area, scale: min(2, 4000 / max(area.width, area.height)))
+    let picture = PKDrawing(strokes: strokes).readable.ink(in: area, scale: min(2, 4000 / max(area.width, area.height)))
     let format = UIGraphicsImageRendererFormat()
     format.scale = picture.scale
     let whole = CGRect(origin: .zero, size: area.size)

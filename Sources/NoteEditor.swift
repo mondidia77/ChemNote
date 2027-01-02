@@ -27,6 +27,7 @@ struct NoteEditor: View {
     @State private var photo: PhotosPickerItem?
     @State private var showingSettings = false
     @State private var showingPages = false
+    @State private var showingPaper = false
     @State private var error: String?
     @State private var finding: Bool
     @State private var words: String
@@ -56,6 +57,7 @@ struct NoteEditor: View {
             tools.pen = tools.pen
         }
         if let kind = ref.kind { tools.kind = kind }
+        tools.onDark = note.wrappedValue.isDark
         _tools = State(initialValue: tools)
     }
 
@@ -105,7 +107,7 @@ struct NoteEditor: View {
     private var canvas: some View {
         NoteCanvas(
             drawing: $note.drawing, formulas: $note.formulas, tapes: $note.tapes, cards: $note.cards, selected: $selected,
-            pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain,
+            pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain, paperColor: note.paperColor ?? Paper.white, isDark: note.isDark,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
             frames: note.pageFrames, flips: flipsPages, onPage: { canvasPage = $0 }, onAddPage: addOuterPage,
             marks: found, currentMark: currentFound, isReadingPDF: $isReadingPDF, onFailure: { error = $0 },
@@ -143,6 +145,15 @@ struct NoteEditor: View {
         .sheet(isPresented: $showingPages) {
             PagesView(note: note, onArrange: { order in updatePage { $0.arrangePages(order) } }, onOpen: showPage)
         }
+        .sheet(isPresented: $showingPaper) {
+            let (paper, color) = (note.paper ?? .plain, note.paperColor ?? Paper.white)
+            PaperPicker(title: "용지와 배경색", paper: paper, color: color) { new in
+                updatePage { $0.setPaper(paper, color: new) }
+            } onPick: { new in
+                updatePage { $0.setPaper(new, color: color) }
+                showingPaper = false
+            }
+        }
         .sheet(item: $handoff, onDismiss: {
             guard let (handoff, answer) = handedBack else { return }
             handedBack = nil
@@ -177,6 +188,7 @@ struct NoteEditor: View {
             if new.kind == .eraser, old.kind != .eraser { toolBeforeEraser = old.kind }
             new.save()
         }
+        .onChange(of: note.isDark) { tools.onDark = note.isDark }
         .onPencilDoubleTap { _ in
             guard doubleTapAction != .ignore else { return }
             tools.kind = tools.kind == .eraser ? toolBeforeEraser : .eraser
@@ -230,9 +242,7 @@ struct NoteEditor: View {
                 }
             }
             if note.pdfSize == nil {
-                Picker("용지", selection: Binding(get: { note.paper ?? .plain }, set: { note.paper = $0 })) {
-                    ForEach(Paper.allCases, id: \.self) { Text($0.name).tag($0) }
-                }
+                Button("용지와 배경색", systemImage: "doc.text.image") { showingPaper = true }
             }
             Section("확대/축소") {
                 Button("확대", systemImage: "plus.magnifyingglass") { zoom { $0.zoomScale * 1.5 } }

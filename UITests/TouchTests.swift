@@ -545,7 +545,9 @@ final class TouchTests: XCTestCase {
         menu("맨 끝에 빈 페이지 추가", in: "페이지 추가")
         shoot("n2 second page")
         point(100, 300).press(forDuration: 0.05, thenDragTo: point(400, 300))
-        menu("모눈")
+        menu("용지와 배경색")
+        XCTAssertTrue(app.buttons["모눈"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["모눈"].firstMatch.tap()
         shoot("n3 grid, ink on the second page")
         page.pinch(withScale: 2, velocity: 2)
         shoot("n4 zoomed")
@@ -1537,6 +1539,49 @@ final class TouchTests: XCTestCase {
             shot.lifetime = .keepAlways
             self.add(shot)
         })
+    }
+
+    func testChoosesPaperAndColor() throws {
+        let (app, point, shoot) = try open(Note(title: "Old"))
+        app.buttons["노트 목록"].firstMatch.tap()
+        app.buttons["새 노트"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["육각형 모눈"].firstMatch.waitForExistence(timeout: 5))
+        shoot("q1 white papers")
+        app.buttons["검은색"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["검은색"].firstMatch.isSelected)
+        shoot("q2 black papers")
+        app.buttons["육각형 모눈"].firstMatch.tap()
+        let page = app.descendants(matching: .any)["page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        let pen = app.buttons["펜"].firstMatch
+        if !pen.isSelected { pen.tap() }
+        // Black would not be seen there.
+        XCTAssertTrue(app.buttons["하양"].firstMatch.isSelected)
+        point(150, 200).press(forDuration: 0.05, thenDragTo: point(500, 260))
+        app.buttons["빨강"].firstMatch.tap()
+        point(150, 300).press(forDuration: 0.05, thenDragTo: point(500, 360))
+        shoot("q3 written on black")
+        app.buttons["읽기"].firstMatch.tap()
+        sleep(1)
+        shoot("q4 read on black")
+        pen.tap()
+        app.buttons["더 보기"].firstMatch.tap()
+        app.buttons["용지와 배경색"].firstMatch.tap()
+        let cream = app.buttons["미색"].firstMatch
+        XCTAssertTrue(cream.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["육각형 모눈"].firstMatch.isSelected)
+        app.buttons["직접 고르기"].firstMatch.tap()
+        sleep(1)
+        shoot("q5 own color")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        sleep(1)
+        cream.tap()
+        XCTAssertTrue(cream.isSelected)
+        app.buttons["코넬 노트"].firstMatch.tap()
+        XCTAssertTrue(cream.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["검정"].firstMatch.isSelected)
+        // The white line is black now.
+        shoot("q6 cream")
     }
 
     func testStickyNotes() throws {

@@ -31,6 +31,9 @@ struct NoteList: View {
     @State private var newTitle = ""
     @State private var importing = false
     @State private var showingSettings = false
+    @State private var choosingPaper = false
+    /// Of the next new note.
+    @AppStorage("paperColor") private var paperColor = Paper.white
     @State private var query = ""
     /// The notes with the searched words on a page.
     @State private var matches: Set<UUID> = []
@@ -156,12 +159,16 @@ struct NoteList: View {
                 Button { showingSettings = true } label: { Label("설정", systemImage: "gearshape").modifier(HeaderIcon()) }
             }
             HStack(spacing: 10) {
-                Menu {
-                    ForEach(Paper.allCases, id: \.self) { paper in
-                        Button(paper.name) { show(store.add(paper, in: folder)) }
-                    }
-                } label: {
+                Button { choosingPaper = true } label: {
                     Label("새 노트", systemImage: "square.and.pencil").modifier(HeaderButton(isMain: true))
+                }
+                .sheet(isPresented: $choosingPaper) {
+                    PaperPicker(title: "새 노트 만들기", paper: nil, color: paperColor) { paperColor = $0 } onPick: { paper in
+                        choosingPaper = false
+                        show(store.add(paper, color: paperColor == Paper.white ? nil : paperColor, in: folder))
+                    }
+                    // Not white like the header around the button.
+                    .foregroundStyle(Color.primary)
                 }
                 Button { importing = true } label: { Label("PDF 불러오기", systemImage: "doc.badge.plus").modifier(HeaderButton()) }
                 if folder == nil {

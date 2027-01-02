@@ -354,6 +354,8 @@ struct Note: Codable, Equatable, Identifiable {
     /// Nil for a PDF and for notes made before there were pages.
     var pageCount: Int?
     var paper: Paper?
+    /// Nil for white.
+    var paperColor: Int?
     /// The page of the PDF at each position, or nil while they are in the order of the file.
     /// Below 0 it is an empty page, as large as the page `~number` of the file.
     var pdfOrder: [Int]?
@@ -370,6 +372,9 @@ struct Note: Codable, Equatable, Identifiable {
         return CGSize(
             width: notePageSize.width, height: CGFloat(pageCount) * (Paper.pageHeight + Paper.gap) - Paper.gap)
     }
+
+    /// Whether the writing lies on dark paper. The pages of a PDF have their own color.
+    var isDark: Bool { pdfSize == nil && Paper.isDark(paperColor ?? Paper.white) }
 
     var pageFrames: [CGRect] {
         guard let pageCount else {
@@ -525,7 +530,7 @@ final class NoteStore {
         #if DEBUG
         // Lets the UI test start with a prepared note, and without the tools that the test before it chose.
         if !Set(ProcessInfo.processInfo.environment.keys).isDisjoint(with: ["NOTE_JSON", "NOTE_PDF"]) {
-            for key in ["tools", "optionsSide"] { UserDefaults.standard.removeObject(forKey: key) }
+            for key in ["tools", "optionsSide", "paperColor"] { UserDefaults.standard.removeObject(forKey: key) }
         }
         if let json = ProcessInfo.processInfo.environment["NOTE_JSON"],
            let note = try? JSONDecoder().decode(Note.self, from: Data(json.utf8)) {
@@ -600,8 +605,8 @@ final class NoteStore {
         notes.filter { note in folders.first { $0.id == note.folder }?.id == folder }
     }
 
-    func add(_ paper: Paper = .plain, in folder: UUID? = nil) -> UUID {
-        let note = Note(pageCount: 1, paper: paper, folder: folder)
+    func add(_ paper: Paper = .plain, color: Int? = nil, in folder: UUID? = nil) -> UUID {
+        let note = Note(pageCount: 1, paper: paper, paperColor: color, folder: folder)
         notes.insert(note, at: 0)
         save(note)
         return note.id

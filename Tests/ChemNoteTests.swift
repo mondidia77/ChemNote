@@ -1335,6 +1335,62 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(made2.pages.frames[1].minY, blank.pageFrames[1].minY, accuracy: 1)
     }
 
+    func testDrawsEveryPaperInEveryColor() throws {
+        XCTAssertEqual(Paper.colors.map { Paper.isDark($0.color) }, [false, false, true])
+        for (name, color) in Paper.colors + [("Own", 0x2E5E4E)] {
+            var pictures: Set<Data> = []
+            for paper in Paper.allCases {
+                let picture = try XCTUnwrap(Note(pageCount: 1, paper: paper, paperColor: color).thumbnail(of: 0))
+                let corner = try pixel(of: picture, x: 2, y: 2)
+                XCTAssertEqual(Int(corner[0]), color >> 16, accuracy: 30, "\(name) \(paper)")
+                pictures.insert(try XCTUnwrap(picture.pngData()))
+                let shown = XCTAttachment(image: picture)
+                (shown.name, shown.lifetime) = ("paper \(color) \(paper)", .keepAlways)
+                add(shown)
+            }
+            XCTAssertEqual(pictures.count, Paper.allCases.count)
+        }
+    }
+
+    func testWritingStaysVisibleOnDarkPaper() throws {
+        func line(_ y: CGFloat, _ color: UIColor) -> PKStroke {
+            CleanShape(points: [CGPoint(x: 100, y: y), CGPoint(x: 300, y: y)]).stroke(with: PKInkingTool(.monoline, color: color, width: 6))
+        }
+        func colors(_ note: Note) -> [Int] { note.drawing.strokes.map { Color($0.ink.color).hex } }
+        // The last line is on a sticky note.
+        var note = Note(
+            drawing: PKDrawing(strokes: [line(100, .black), line(200, .red), line(600, .black)]),
+            formulas: [Formula(text: "H₂O", ink: PKDrawing(), origin: CGPoint(x: 100, y: 300), fontSize: 60)],
+            pageCount: 1, paper: .grid, cards: [Card(frame: CGRect(x: 50, y: 500, width: 300, height: 200), color: 0xFAE16B)])
+        let old = note
+        note.setPaper(.lined, color: 0x1C1C1E)
+        XCTAssertTrue(note.isDark)
+        XCTAssertEqual(colors(note), [0xFFFFFF, 0xFF0000, 0])
+        XCTAssertEqual(note.formulas[0].inkColor(onDark: true), .white)
+        note = try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(note))
+        XCTAssertEqual(note.paperColor, 0x1C1C1E)
+        let picture = note.capture(CGRect(x: 0, y: 0, width: 400, height: 800))
+        let scale = CGFloat(try XCTUnwrap(picture.cgImage).width) / 400
+        let (ink, note2) = (try pixel(of: picture, x: Int(200 * scale), y: Int(100 * scale)), try pixel(of: picture, x: Int(200 * scale), y: Int(600 * scale)))
+        XCTAssertGreaterThan(ink[0], 200)
+        XCTAssertLessThan(note2[0], 60)
+
+        // Read as black on white.
+        let png = try XCTUnwrap(UIImage(data: PKDrawing(strokes: [note.drawing.strokes[0]]).png(of: CGRect(x: 100, y: 50, width: 200, height: 100))))
+        XCTAssertLessThan(try pixel(of: png, x: 800, y: 400)[0], 60)
+
+        note.setPaper(.grid, color: Paper.white)
+        XCTAssertNil(note.paperColor)
+        XCTAssertEqual(colors(note), colors(old))
+
+        var tools = ToolSettings()
+        tools.onDark = true
+        XCTAssertEqual(tools.color, 0xFFFFFF)
+        tools.color = 0x123456
+        tools.onDark = false
+        XCTAssertEqual(tools.color, 0)
+    }
+
     private func pixel(of image: UIImage, x: Int, y: Int) throws -> [UInt8] {
         let part = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
         var bytes = [UInt8](repeating: 0, count: 4)

@@ -11,15 +11,15 @@ extension Card {
         return (textsBelow ?? []).reduce(ink) { $0.union($1.layout?.frame ?? .null) }
     }
 
-    func drawBelow(in area: CGRect, scale: CGFloat) {
+    func drawBelow(in area: CGRect, scale: CGFloat, onDark: Bool) {
         guard areaBelow.intersects(area) else { return }
         inkBelow?.ink(in: area, scale: scale).draw(in: area)
-        textsBelow?.forEach { $0.draw() }
+        textsBelow?.forEach { $0.draw(onDark: onDark) }
     }
 
     /// Draws a part of the page with the card and what it covers.
-    func drawOnPage(in area: CGRect, scale: CGFloat) {
-        drawBelow(in: area, scale: scale)
+    func drawOnPage(in area: CGRect, scale: CGFloat, onDark: Bool) {
+        drawBelow(in: area, scale: scale, onDark: onDark)
         if shown.intersects(area) { draw(in: shown) }
     }
 
@@ -81,6 +81,11 @@ extension Card {
         try small.write(to: photoURL(id), options: .atomic)
         return (id, size)
     }
+}
+
+/// Whether something is written on a card and not on the paper.
+func liesOnCard(_ place: CGRect, in cards: [Card]?) -> Bool {
+    cards?.contains { !$0.isFolded && $0.frame.contains(CGPoint(x: place.midX, y: place.midY)) } == true
 }
 
 /// The open sticky notes that lie on a text. Not the one it is written on, nor those below that.
