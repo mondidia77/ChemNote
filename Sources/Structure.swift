@@ -75,21 +75,21 @@ extension Structure {
     }
 
     /// Draws into the current context.
-    func draw(in frame: CGRect, fontSize: CGFloat, marksErrors: Bool = false) {
+    func draw(in frame: CGRect, fontSize: CGFloat, ink: UIColor = .black, marksErrors: Bool = false) {
         let points = self.points(fontSize: fontSize).map { CGPoint(x: $0.x + frame.minX, y: $0.y + frame.minY) }
-        for bond in bonds { draw(bond, points, fontSize) }
+        for bond in bonds { draw(bond, points, fontSize, ink) }
         for index in atoms.indices {
-            let color: UIColor = marksErrors && atoms[index].hasTooManyBonds ? .systemRed : .black
+            let color: UIColor = marksErrors && atoms[index].hasTooManyBonds ? .systemRed : ink
             if isWritten(index) {
                 write(index, points, fontSize, color)
-            } else if color != .black {
+            } else if color != ink {
                 color.setFill()
                 UIBezierPath(arcCenter: points[index], radius: fontSize / 4, startAngle: 0, endAngle: 2 * .pi, clockwise: true).fill()
             }
         }
     }
 
-    private func draw(_ bond: Bond, _ points: [CGPoint], _ fontSize: CGFloat) {
+    private func draw(_ bond: Bond, _ points: [CGPoint], _ fontSize: CGFloat, _ ink: UIColor) {
         var (start, end) = (points[bond.from], points[bond.to])
         let length = max(hypot(end.x - start.x, end.y - start.y), 0.01)
         let along = CGPoint(x: (end.x - start.x) / length, y: (end.y - start.y) / length)
@@ -100,7 +100,7 @@ extension Structure {
         // Room for the letters.
         if isWritten(bond.from) { start = move(start, fontSize * 0.6, 0) }
         if isWritten(bond.to) { end = move(end, -fontSize * 0.6, 0) }
-        UIColor.black.set()
+        ink.set()
         let path = UIBezierPath()
         path.lineWidth = fontSize * 0.08
         path.lineCapStyle = .round

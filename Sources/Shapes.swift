@@ -1,4 +1,5 @@
 import PencilKit
+import SwiftUI
 import UIKit.UIGestureRecognizerSubclass
 
 /// What a rough drawing was meant to be: a line, an arrow, a chain, a ring, a box or a circle.
@@ -434,6 +435,14 @@ extension PKStroke {
         return (points.isEmpty ? Array(path) : points).contains { point in
             distance(point.location.applying(transform), from: start, to: end) <= radius + point.size.width / 2
         }
+    }
+
+    /// In another color, as transparent as before. With a new path, because the canvas can go on showing an old one as it was.
+    func painted(_ color: Int) -> PKStroke {
+        PKStroke(
+            ink: PKInk(ink.inkType, color: UIColor(Color(hex: color)).withAlphaComponent(ink.color.cgColor.alpha)),
+            path: PKStrokePath(controlPoints: Array(path), creationDate: path.creationDate),
+            transform: transform, mask: mask, randomSeed: randomSeed)
     }
 
     /// Lines of a shape stay as thin as they were, and handwriting is enlarged as a whole.

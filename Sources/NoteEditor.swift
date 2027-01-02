@@ -39,6 +39,8 @@ struct NoteEditor: View {
     @State private var canvasPage = 0
     @State private var outlineEntries: [OutlineEntry] = []
     @State private var showingOutline = false
+    /// Where the pages are on the screen.
+    @State private var pagesArea = CGRect.zero
 
     /// Opens with these words marked on the page, unless they are empty. A `ref` that was used before brings back its place.
     init(note: Binding<Note>, find words: String = "", ref: CanvasRef = CanvasRef()) {
@@ -119,19 +121,21 @@ struct NoteEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ToolBar(settings: $tools, ref: ref, isPDF: note.pdfSize != nil, tapes: $note.tapes) {
+            ToolBar(settings: $tools, ref: ref, isPDF: note.pdfSize != nil, area: pagesArea, tapes: $note.tapes) {
                 Button { showingPages = true } label: { barLabel("페이지 목차", "sidebar.left") }
                 Button { finding = true } label: { barLabel("찾기", "magnifyingglass") }
             } trailing: {
                 noteButtons
             }
+            // Its options lie over the pages.
+            .zIndex(1)
             if finding {
                 FindBar(note: note, words: $words, found: $found, current: $currentFound, onShow: show) {
                     finding = false
                     found = []
                 }
             }
-            pages
+            pages.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pagesArea = $0 }
             if note.formulas.contains(where: { $0.ink == nil }) { formulaList }
         }
         .toolbar(.hidden, for: .navigationBar)

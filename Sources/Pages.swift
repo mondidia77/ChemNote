@@ -7,13 +7,15 @@ extension Tape {
 }
 
 extension Formula {
+    var inkColor: UIColor { color.map { UIColor(Color(hex: $0)) } ?? .black }
+
     /// Draws the text at its place on the page.
     func draw() {
         guard let layout else { return }
-        if let structure { return structure.draw(in: layout.frame, fontSize: layout.fontSize) }
+        if let structure { return structure.draw(in: layout.frame, fontSize: layout.fontSize, ink: inkColor) }
         (text as NSString).draw(
             with: layout.frame, options: .usesLineFragmentOrigin,
-            attributes: [.font: font(size: layout.fontSize), .foregroundColor: UIColor.black], context: nil)
+            attributes: [.font: font(size: layout.fontSize), .foregroundColor: inkColor], context: nil)
     }
 }
 

@@ -127,6 +127,7 @@ struct TabStrip: View {
 
     private func tab(_ note: Note) -> some View {
         let isOpen = note.id == open
+        let isShown = isOpen || note.id == side
         return HStack(spacing: 0) {
             Button { if isOpen { onRename(note) } else { onOpen(note.id) } } label: {
                 HStack(spacing: 6) {
@@ -149,16 +150,11 @@ struct TabStrip: View {
                     .contentShape(Rectangle())
             }
         }
-        .foregroundStyle(.white.opacity(isOpen ? 1 : 0.7))
-        // The chosen tab is open to the tools below it, the others are dark cards with an edge.
-        .background(isOpen ? Color.glass : .black.opacity(0.35), in: shape)
+        .foregroundStyle(.white.opacity(isShown ? 1 : 0.7))
+        // The tabs of the notes on the screen are open to the tools below it, the others are dark cards with an edge.
+        .background(isShown ? Color.glass : .black.opacity(0.35), in: shape)
         .overlay {
-            if !isOpen { shape.strokeBorder(.white.opacity(0.22), lineWidth: 1) }
-        }
-        .overlay(alignment: .top) {
-            if isOpen || note.id == side {
-                Capsule().fill(Color.starlight.opacity(isOpen ? 1 : 0.5)).frame(height: 3).padding(.horizontal, 12)
-            }
+            if !isShown { shape.strokeBorder(.white.opacity(0.22), lineWidth: 1) }
         }
     }
 }

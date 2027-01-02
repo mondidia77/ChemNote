@@ -1576,6 +1576,41 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertTrue(aligned(box, with: others, within: 1).lines.isEmpty)
     }
 
+    func testPaintsShapesAndTexts() throws {
+        let tool = PKInkingTool(.marker, color: UIColor.black.withAlphaComponent(0.4), width: 20)
+        let shape = try XCTUnwrap(ShapeKind.hexagon.shapes(at: CGPoint(x: 200, y: 200), size: 100, on: CGSize(width: 400, height: 400)).first)
+        let old = shape.stroke(with: tool), new = old.painted(0xE5202B)
+        XCTAssertEqual(Color(new.ink.color).hex, 0xE5202B)
+        XCTAssertEqual(new.ink.color.cgColor.alpha, 0.4, accuracy: 0.01)
+        XCTAssertEqual(new.ink.inkType, .marker)
+        // Still a shape, at the same place.
+        XCTAssertEqual(PKDrawing(strokes: [new]).shape(at: CGPoint(x: 200, y: 200), within: 5), [0])
+        XCTAssertEqual(new.renderBounds.midX, old.renderBounds.midX, accuracy: 1)
+
+        var text = Formula(text: "H₂O", ink: PKDrawing(), origin: .zero, fontSize: 20)
+        XCTAssertEqual(text.inkColor, .black)
+        text.color = 0x0A5CFF
+        text = try JSONDecoder().decode(Formula.self, from: JSONEncoder().encode(text))
+        XCTAssertEqual(Color(try XCTUnwrap(text.copy).inkColor).hex, 0x0A5CFF)
+    }
+
+    /// The reader shows pages without the margin that the canvas has above them, and gives the same place back.
+    func testStartsPagesBelowTheMargin() {
+        let canvas = PageCanvas()
+        canvas.pageSize = CGSize(width: 1400, height: 4000)
+        canvas.contentSize = canvas.pageSize
+        canvas.setPages([CGRect(x: 0, y: 0, width: 1400, height: 1980), CGRect(x: 0, y: 2000, width: 1400, height: 1980)], flips: false)
+        canvas.frame = CGRect(x: 0, y: 0, width: 1400, height: 800)
+        canvas.layoutIfNeeded()
+        XCTAssertEqual(canvas.contentOffset.y, -PageCanvas.margin, accuracy: 1)
+        XCTAssertEqual(canvas.corner.y, 0, accuracy: 1)
+        for (place, offset) in [(0, -PageCanvas.margin), (700, 700), (2000, 2000 - PageCanvas.margin)] as [(CGFloat, CGFloat)] {
+            canvas.show(CGPoint(x: 0, y: place), zoom: 1)
+            XCTAssertEqual(canvas.contentOffset.y, offset, accuracy: 1)
+            XCTAssertEqual(canvas.corner.y, place, accuracy: 1)
+        }
+    }
+
     func testKeepsPhotosSmall() throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

@@ -287,7 +287,7 @@ struct PDFReader: UIViewRepresentable {
                 view.scaleFactor = view.scaleFactorForSizeToFit * zoom
             }
             view.layoutDocumentView()
-            var point = CGPoint(x: canvas.contentOffset.x / canvas.zoomScale, y: canvas.contentOffset.y / canvas.zoomScale)
+            var point = canvas.corner
             let frames = content.pages.frames
             // The canvas rounds its offset, so the top of a page can seem to be on the page before.
             let position = parent.flips ? canvas.visiblePage : frames.lastIndex { $0.minY <= point.y + 1 } ?? 0

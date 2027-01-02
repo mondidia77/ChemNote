@@ -117,6 +117,8 @@ struct Formula: Codable, Equatable, Identifiable {
     var isSentence: Bool?
     /// Drawn instead of the text, which is its SMILES.
     var structure: Structure?
+    /// Nil for black.
+    var color: Int?
 
     /// A typed text that was left empty, which nobody could see or find.
     var isBlankTyping: Bool { ink != nil && area == nil && text.allSatisfy(\.isWhitespace) }
@@ -163,7 +165,7 @@ struct Formula: Codable, Equatable, Identifiable {
         guard let layout else { return nil }
         return Formula(
             text: text, ink: PKDrawing(), origin: layout.frame.origin, fontSize: layout.fontSize, fontName: fontName,
-            wrapWidth: wrapWidth, structure: structure)
+            wrapWidth: wrapWidth, structure: structure, color: color)
     }
 
     mutating func moveText(by distance: CGSize, on page: CGSize) {
@@ -517,7 +519,7 @@ final class NoteStore {
         #if DEBUG
         // Lets the UI test start with a prepared note, and without the tools that the test before it chose.
         if !Set(ProcessInfo.processInfo.environment.keys).isDisjoint(with: ["NOTE_JSON", "NOTE_PDF"]) {
-            UserDefaults.standard.removeObject(forKey: "tools")
+            for key in ["tools", "optionsX", "optionsY"] { UserDefaults.standard.removeObject(forKey: key) }
         }
         if let json = ProcessInfo.processInfo.environment["NOTE_JSON"],
            let note = try? JSONDecoder().decode(Note.self, from: Data(json.utf8)) {

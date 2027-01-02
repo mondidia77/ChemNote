@@ -46,14 +46,14 @@ struct NoteList: View {
             if let note = store.notes.first(where: { $0.id == open }) {
                 editors(note, beside: store.notes.first { $0.id == side })
             } else {
-                NavigationStack { libraryWithAlerts }
+                libraryWithAlerts
             }
         }
         .background {
-            // One sky behind the clock, the tabs and the tools.
+            // One sky behind the clock, the tabs and what is below them.
             GeometryReader { area in
                 NightSky()
-                    .frame(height: area.safeAreaInsets.top + TabStrip.height + toolBarHeight)
+                    .frame(height: area.safeAreaInsets.top + TabStrip.height + (open == nil ? Self.headerHeight + Self.corner : toolBarHeight))
                     .offset(y: -area.safeAreaInsets.top)
             }
         }
@@ -140,6 +140,68 @@ struct NoteList: View {
         renaming = note
     }
 
+    /// The title, the search and what can be added, on the sky.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                if folder != nil {
+                    Button { folder = nil } label: { Label("모든 노트", systemImage: "chevron.left").modifier(HeaderIcon()) }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.folders.first { $0.id == folder }?.name ?? "케미노트").font(.title.bold()).lineLimit(1)
+                    Text("노트 \(folder == nil ? store.notes.count : store.notes(in: folder).count)개").font(.subheadline).opacity(0.7)
+                }
+                Spacer(minLength: 12)
+                searchField
+                Button { showingSettings = true } label: { Label("설정", systemImage: "gearshape").modifier(HeaderIcon()) }
+            }
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(Paper.allCases, id: \.self) { paper in
+                        Button(paper.name) { show(store.add(paper, in: folder)) }
+                    }
+                } label: {
+                    Label("새 노트", systemImage: "square.and.pencil").modifier(HeaderButton(isMain: true))
+                }
+                Button { importing = true } label: { Label("PDF 불러오기", systemImage: "doc.badge.plus").modifier(HeaderButton()) }
+                if folder == nil {
+                    Button { name(Folder(name: "")) } label: { Label("새 폴더", systemImage: "folder.badge.plus").modifier(HeaderButton()) }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: Self.headerHeight)
+        // Goes on behind the round corners below.
+        .background { Color.glass.padding(.bottom, -Self.corner) }
+    }
+
+    private static let headerHeight: CGFloat = 148
+    private static let corner: CGFloat = 26
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").opacity(0.7)
+            TextField("노트 검색", text: $query, prompt: Text("제목, 텍스트, 손글씨 검색").foregroundStyle(.white.opacity(0.6)))
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .tint(.starlight)
+                .accessibilityIdentifier("노트 검색")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Label("검색어 지우기", systemImage: "xmark.circle.fill").labelStyle(.iconOnly).opacity(0.7)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: 320)
+        .frame(height: 44)
+        .background(.white.opacity(0.14), in: Capsule())
+    }
+
     private var cards: some View {
         let isFiltered = !query.searchKey.isEmpty
         let notes = isFiltered
@@ -147,60 +209,53 @@ struct NoteList: View {
             : store.notes(in: folder)
         let folders = folder == nil && !isFiltered ? store.folders : []
         return ScrollView {
-            if isSearching { ProgressView("노트를 읽는 중").padding(.top, 24) }
-            if unread > 0 { Text("노트 \(unread)개는 손글씨를 읽지 못했습니다.").foregroundStyle(.red).padding(.top, 24) }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 24, alignment: .top)], spacing: 32) {
-                ForEach(folders) { folderCard($0) }
-                ForEach(notes) { noteCard($0) }
+            VStack(alignment: .leading, spacing: 14) {
+                if isSearching { ProgressView("노트를 읽는 중").frame(maxWidth: .infinity) }
+                if unread > 0 { Text("노트 \(unread)개는 손글씨를 읽지 못했습니다.").foregroundStyle(.red) }
+                if !folders.isEmpty {
+                    Text("폴더").font(.title3.bold())
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 16)], spacing: 16) {
+                        ForEach(folders) { folderCard($0) }
+                    }
+                    .padding(.bottom, 14)
+                }
+                if !notes.isEmpty {
+                    Text(isFiltered ? "검색 결과" : "노트").font(.title3.bold())
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 20, alignment: .top)], spacing: 20) {
+                        ForEach(notes) { noteCard($0) }
+                    }
+                }
             }
             .padding(24)
         }
-        .background(Color(.systemGroupedBackground))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay {
             if isFiltered {
                 if notes.isEmpty, !isSearching { ContentUnavailableView.search(text: query) }
             } else if notes.isEmpty, folders.isEmpty {
-                ContentUnavailableView("오른쪽 위에서 새 노트를 만드세요", systemImage: "pencil.and.scribble")
+                ContentUnavailableView("위에서 새 노트를 만드세요", systemImage: "pencil.and.scribble")
             }
         }
-    }
-
-    @ToolbarContentBuilder
-    private var libraryBar: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarLeading) {
-            if folder != nil {
-                Button("모든 노트", systemImage: "chevron.left") { folder = nil }
-            }
-            Button("설정", systemImage: "gearshape") { showingSettings = true }
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            if folder == nil {
-                Button("새 폴더", systemImage: "folder.badge.plus") { name(Folder(name: "")) }
-            }
-            Button("PDF 불러오기", systemImage: "doc.badge.plus") { importing = true }
-            Menu("새 노트", systemImage: "square.and.pencil") {
-                ForEach(Paper.allCases, id: \.self) { paper in
-                    Button(paper.name) { show(store.add(paper, in: folder)) }
-                }
-            }
-        }
+        .background(Color(hex: 0xF3F4FB))
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: Self.corner, topTrailingRadius: Self.corner))
+        .ignoresSafeArea(edges: .bottom)
     }
 
     private var library: some View {
-        cards
-            .navigationTitle(store.folders.first { $0.id == folder }?.name ?? "노트")
-            .toolbar { libraryBar }
-            .searchable(text: $query, prompt: "제목, 텍스트, 손글씨 검색")
-            .task(id: query) { await search() }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
-                switch result {
-                case .success(let file):
-                    if let id = store.importPDF(file, in: folder) { show(id) }
-                case .failure(let failure):
-                    store.error = failure.localizedDescription
-                }
+        VStack(spacing: 0) {
+            header
+            cards
+        }
+        .task(id: query) { await search() }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
+            switch result {
+            case .success(let file):
+                if let id = store.importPDF(file, in: folder) { show(id) }
+            case .failure(let failure):
+                store.error = failure.localizedDescription
             }
-            .sheet(isPresented: $showingSettings) { SettingsView() }
+        }
+        .sheet(isPresented: $showingSettings) { SettingsView() }
     }
 
     /// Shows each note as soon as the words are found in it.
@@ -248,14 +303,25 @@ struct NoteList: View {
 
     private func noteCard(_ note: Note) -> some View {
         Button { show(note.id, found: matches.contains(note.id)) } label: {
-            VStack(spacing: 6) {
-                PageThumbnail(thumbnails: Thumbnails(note: note), page: 0).frame(height: 220)
-                Text(note.title.isEmpty ? "제목 없음" : note.title).lineLimit(1)
-                Text(note.created, format: .dateTime.year().month().day())
+            VStack(alignment: .leading, spacing: 0) {
+                PageThumbnail(thumbnails: Thumbnails(note: note), page: 0)
+                    .frame(height: 180)
+                    .padding(14)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(hex: 0xE4E7F6))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(note.title.isEmpty ? "제목 없음" : note.title).font(.headline).lineLimit(1)
+                    HStack {
+                        Text(note.created, format: .dateTime.year().month().day())
+                        Spacer(minLength: 4)
+                        if note.pdfSize != nil { Text("PDF").fontWeight(.semibold).foregroundStyle(Color(hex: 0x5B4FA8)) }
+                    }
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
+                .padding(12)
             }
-            .contentShape(Rectangle())
+            .modifier(CardLook())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("note")
@@ -275,19 +341,23 @@ struct NoteList: View {
 
     private func folderCard(_ folder: Folder) -> some View {
         Button { self.folder = folder.id } label: {
-            VStack(spacing: 6) {
+            HStack(spacing: 12) {
                 Image(systemName: "folder.fill")
-                    .font(.system(size: 110))
-                    .foregroundStyle(.tint)
-                    .frame(height: 220, alignment: .bottom)
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(
+                        LinearGradient(colors: [Color(hex: 0x7A63C0), Color(hex: 0x2B3F8F)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 12))
                     .accessibilityHidden(true)
-                Text(folder.name).lineLimit(1)
-                Text("노트 \(store.notes(in: folder.id).count)개")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(folder.name).font(.headline).lineLimit(1)
+                    Text("노트 \(store.notes(in: folder.id).count)개").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+            .padding(12)
+            .modifier(CardLook())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("folder")
@@ -304,6 +374,46 @@ struct NoteList: View {
 
     private func move(_ note: Note, to folder: UUID?) {
         store.binding(for: note).wrappedValue.folder = folder
+    }
+}
+
+/// A round button on the sky.
+private struct HeaderIcon: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .labelStyle(.iconOnly)
+            .font(.toolIcon)
+            .frame(width: 44, height: 44)
+            .background(.white.opacity(0.14), in: Circle())
+            .contentShape(Circle())
+    }
+}
+
+private struct HeaderButton: ViewModifier {
+    var isMain = false
+
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isMain ? Color.night : .white)
+            .padding(.horizontal, 18)
+            .frame(height: 44)
+            .background(isMain ? Color.starlight : .white.opacity(0.14), in: Capsule())
+            .contentShape(Capsule())
+    }
+}
+
+/// A white card on the list of notes.
+private struct CardLook: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18)
+        content
+            .background(.white)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(Color.night.opacity(0.08), lineWidth: 1) }
+            .shadow(color: Color.night.opacity(0.1), radius: 8, y: 4)
+            .contentShape(shape)
+            .contentShape(.contextMenuPreview, shape)
     }
 }
 

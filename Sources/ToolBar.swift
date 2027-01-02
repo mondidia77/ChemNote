@@ -211,56 +211,116 @@ extension Font {
     static let toolIcon = Font.system(size: 19)
 }
 
-/// The tools, and below them undo and the options of the current tool.
+/// The tools, and over the page undo and the options of the current tool.
 struct ToolBar<Leading: View, Trailing: View>: View {
     @Binding var settings: ToolSettings
     let ref: CanvasRef
     let isPDF: Bool
+    /// Where the pages are on the screen.
+    let area: CGRect
     @Binding var tapes: [Tape]?
     @ViewBuilder let leading: Leading
     @ViewBuilder let trailing: Trailing
     @State private var showingOptions = false
-    @State private var showingColor = false
+    /// The shortcut whose color is being changed.
+    @State private var changing: Int?
+    @State private var showingColors = false
+    @State private var asksToAdd = false
+    /// The place of the options, from 0 at the top left to 1 at the bottom right.
+    @AppStorage("optionsX") private var optionsX = 0.5
+    @AppStorage("optionsY") private var optionsY = 0.0
+    @State private var box = CGRect.zero
+    /// Where the drag of the options began, and their place then.
+    @State private var gripped: (touch: CGPoint, options: CGPoint)?
+    /// A color on its way to a text or a shape.
+    @GestureState private var dragged: (color: Int, place: CGPoint)?
     /// Lets the glass slide to the next chosen tool.
     @Namespace private var glass
 
     var body: some View {
-        VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                bar
-                ScrollView(.horizontal, showsIndicators: false) { bar }
-            }
-            .background(Color.glass)
-            HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
-                    iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
-                }
-                .modifier(OptionsBox())
-                Spacer(minLength: 0)
-                if settings.kind != .text {
-                    HStack(spacing: 4) {
-                        if isWriting { penMenu }
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 4) { choices }
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 4) { choices }
-                            }
-                            // The choices of another tool start from their beginning.
-                            .id(settings.kind)
-                        }
-                    }
-                    .modifier(OptionsBox())
-                    .layoutPriority(1)
-                }
-                Spacer(minLength: 0)
-                // As wide as undo on the other side, where there is room.
-                Color.clear.frame(maxWidth: 100, maxHeight: 1)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 56)
-            .background(Color(.systemGray5))
+        ViewThatFits(in: .horizontal) {
+            bar
+            ScrollView(.horizontal, showsIndicators: false) { bar }
         }
+        .background(Color.glass)
+        .overlay {
+            GeometryReader { bar in
+                let corner = bar.frame(in: .global).origin
+                // Nothing to choose while reading.
+                if settings.kind != .read, area.width > 0 {
+                    floatingOptions.offset(x: area.minX - corner.x, y: area.minY - corner.y)
+                }
+                if let dragged {
+                    Circle()
+                        .fill(Color(hex: dragged.color))
+                        .stroke(.white, lineWidth: 3)
+                        .frame(width: 46, height: 46)
+                        .shadow(radius: 4)
+                        .position(x: dragged.place.x - corner.x, y: dragged.place.y - corner.y)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .alert("바로가기에 추가할까요?", isPresented: $asksToAdd) {
+            Button("추가") { settings.presets.append(settings.color) }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("고른 색을 색상 바로가기에서 한 번에 고를 수 있습니다.")
+        }
+    }
+
+    /// Undo and the options of the tool, which lie over the page where the user puts them.
+    private var floatingOptions: some View {
+        HStack(spacing: 4) {
+            grip
+            HStack(spacing: 0) {
+                iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
+                iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
+            }
+            if settings.kind != .text {
+                separator
+                if isWriting { penMenu }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) { choices }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) { choices }
+                    }
+                    // The choices of another tool start from their beginning.
+                    .id(settings.kind)
+                }
+            }
+        }
+        .padding(.trailing, 10)
+        .frame(height: 46)
+        .background(Color.night, in: Capsule())
+        .environment(\.colorScheme, .dark)
+        .tint(.starlight)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { box = $0 }
+        .offset(x: 8 + room.width * optionsX, y: 5 + room.height * optionsY)
+        .frame(width: max(area.width - 16, 0), height: area.height, alignment: .topLeading)
+    }
+
+    /// How far the options can be moved.
+    private var room: CGSize {
+        CGSize(width: max(area.width - 16 - box.width, 0), height: max(area.height - 10 - box.height, 0))
+    }
+
+    private var grip: some View {
+        Image(systemName: "circle.grid.2x3.fill")
+            .font(.footnote)
+            .foregroundStyle(.white.opacity(0.6))
+            .frame(width: 34, height: 46)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { drag in
+                    let start = gripped.flatMap { $0.touch == drag.startLocation ? $0.options : nil } ?? CGPoint(x: optionsX, y: optionsY)
+                    gripped = (drag.startLocation, start)
+                    if room.width > 0 { optionsX = min(max(start.x + drag.translation.width / room.width, 0), 1) }
+                    if room.height > 0 { optionsY = min(max(start.y + drag.translation.height / room.height, 0), 1) }
+                }
+            )
+            .accessibilityElement()
+            .accessibilityLabel("도구 막대 옮기기")
     }
 
     private var isWriting: Bool { settings.kind == .pen || settings.kind == .highlighter }
@@ -319,10 +379,10 @@ struct ToolBar<Leading: View, Trailing: View>: View {
 
     @ViewBuilder private var choices: some View {
         switch settings.kind {
-        case .read, .select:
-            hint(settings.kind == .read
-                ? "글자를 길게 누르면 선택됩니다. 펜슬을 대거나 펜을 고르면 쓸 수 있습니다."
-                : "읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.")
+        case .read:
+            EmptyView()
+        case .select:
+            hint("읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.")
         case .pen, .highlighter:
             widths
             separator
@@ -499,52 +559,85 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     }
 
     @ViewBuilder private var colors: some View {
-        ForEach(settings.presets, id: \.self) { color in
+        ForEach(Array(settings.presets.enumerated()), id: \.offset) { index, color in
             let isOn = settings.color == color
-            Button { if isOn { showingColor = true } else { settings.color = color } } label: {
-                Circle()
-                    .fill(Color(hex: color))
-                    .stroke(.white.opacity(0.35), lineWidth: 1)
-                    .frame(width: 24, height: 24)
-                    .overlay {
-                        if isOn {
-                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 1)
+            Button { if isOn { changing = index } else { settings.color = color } } label: {
+                swatch(isOn: isOn) {
+                    Circle()
+                        .fill(Color(hex: color))
+                        .stroke(.white.opacity(0.35), lineWidth: 1)
+                        .overlay {
+                            if isOn {
+                                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).shadow(radius: 1)
+                            }
                         }
-                    }
-                    .padding(5)
-                    .background(isOn ? Color.white.opacity(0.3) : .clear, in: Circle())
-                    .frame(width: 40, height: 44)
-                    .contentShape(Rectangle())
+                }
             }
             .buttonStyle(.plain)
+            .simultaneousGesture(paint(with: color))
             .accessibilityLabel(ToolSettings.name(of: color))
             .accessibilityAddTraits(isOn ? .isSelected : [])
-            .accessibilityHint(isOn ? "한 번 더 누르면 바로가기에서 지울 수 있습니다" : "")
-            .popover(isPresented: Binding(get: { showingColor && isOn }, set: { showingColor = $0 })) {
+            .accessibilityHint(isOn ? "한 번 더 누르면 바로가기의 색을 바꾸거나 지웁니다" : "")
+            .popover(isPresented: Binding(get: { changing == index }, set: { if !$0 { changing = nil } })) {
                 lightPopover {
-                    Button("바로가기에서 삭제", systemImage: "trash", role: .destructive) {
-                        showingColor = false
-                        settings.presets.removeAll { $0 == color }
+                    VStack(spacing: 0) {
+                        ColorPane(color: color) { new in
+                            guard settings.presets.indices.contains(index) else { return }
+                            settings.presets[index] = new
+                            settings.color = new
+                        } onDone: { changing = nil }
+                        Divider()
+                        Button("바로가기에서 삭제", systemImage: "trash", role: .destructive) {
+                            changing = nil
+                            settings.presets.remove(at: index)
+                        }
+                        .disabled(settings.presets.count == 1)
+                        .padding(16)
                     }
-                    .disabled(settings.presets.count == 1)
-                    .padding(20)
+                    .frame(width: 375, height: 600)
                 }
             }
         }
-        ColorPicker("다른 색", selection: Binding(
-            get: { Color(hex: settings.color) },
-            set: { settings.color = $0.hex }
-        ), supportsOpacity: false)
-        .labelsHidden()
-        .frame(width: 40, height: 44)
-        if !settings.presets.contains(settings.color) {
-            Button("바로가기에 추가", systemImage: "plus") { settings.presets.append(settings.color) }
-                .labelStyle(.titleAndIcon)
-                .font(.footnote)
-                .buttonStyle(.bordered)
-                .tint(.white)
-                .fixedSize()
+        let isOwn = !settings.presets.contains(settings.color)
+        Button { showingColors = true } label: {
+            swatch(isOn: isOwn) {
+                Circle()
+                    .fill(isOwn ? Color(hex: settings.color) : .clear)
+                    .strokeBorder(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center), lineWidth: 4)
+                    .overlay { if !isOwn { Image(systemName: "plus").font(.system(size: 9, weight: .bold)) } }
+            }
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("다른 색")
+        .accessibilityAddTraits(isOwn ? .isSelected : [])
+        .popover(isPresented: $showingColors) {
+            lightPopover {
+                ColorPane(color: settings.color) { settings.color = $0 } onDone: { showingColors = false }
+                    .frame(width: 375, height: 550)
+                    // Asks once the popover is gone, which would hide the question.
+                    .onDisappear { if !settings.presets.contains(settings.color) { asksToAdd = true } }
+            }
+        }
+    }
+
+    private func swatch(isOn: Bool, @ViewBuilder _ circle: () -> some View) -> some View {
+        circle()
+            .frame(width: 24, height: 24)
+            .padding(5)
+            .background(isOn ? Color.white.opacity(0.3) : .clear, in: Circle())
+            .frame(width: 40, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    /// Dragged out of the options, a color can be dropped on a text or a shape. Along them the colors scroll.
+    private func paint(with color: Int) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .updating($dragged) { drag, dragged, _ in
+                if dragged != nil || !box.contains(drag.location) { dragged = (color, drag.location) }
+            }
+            .onEnded { drag in
+                if !box.contains(drag.location) { ref.canvas?.paint(color, at: drag.location) }
+            }
     }
 
     private var widths: some View {
@@ -596,15 +689,36 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     }
 }
 
-/// The dark, rounded box around the options of a tool.
-private struct OptionsBox: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, 6)
-            .frame(height: 46)
-            .background(Color.night, in: Capsule())
-            .environment(\.colorScheme, .dark)
-            .tint(.starlight)
+/// The system's colors.
+private struct ColorPane: UIViewControllerRepresentable {
+    let color: Int
+    let onPick: (Int) -> Void
+    let onDone: () -> Void
+
+    func makeUIViewController(context: Context) -> UIColorPickerViewController {
+        let controller = UIColorPickerViewController()
+        controller.supportsAlpha = false
+        controller.selectedColor = UIColor(Color(hex: color))
+        controller.overrideUserInterfaceStyle = .light
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIColorPickerViewController, context: Context) { context.coordinator.parent = self }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    @MainActor
+    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
+        var parent: ColorPane
+
+        init(parent: ColorPane) { self.parent = parent }
+
+        func colorPickerViewController(_ controller: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
+            parent.onPick(Color(color).hex)
+        }
+
+        func colorPickerViewControllerDidFinish(_ controller: UIColorPickerViewController) { parent.onDone() }
     }
 }
 

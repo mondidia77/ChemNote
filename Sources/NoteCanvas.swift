@@ -27,6 +27,8 @@ final class PageCanvas: PKCanvasView {
     /// Whether a note opens with its full width visible instead of at 100%.
     var opensFitted = false
     private var fit: CGFloat?
+    /// Empty space above the page, where the options of the tools float at first.
+    static let margin: CGFloat = 56
     /// Called once the size is known, which the place shown depends on.
     var onFirstFit: () -> Void = {}
     /// The point of the page between the two fingers when the pinch began.
@@ -86,8 +88,8 @@ final class PageCanvas: PKCanvasView {
 
     /// How far up and down the page can be scrolled.
     private var rows: ClosedRange<CGFloat> {
-        guard flips, frames.indices.contains(page) else { return 0...max(contentSize.height - bounds.height, 0) }
-        let top = frames[page].minY * zoomScale
+        guard flips, frames.indices.contains(page) else { return -Self.margin...max(contentSize.height - bounds.height, -Self.margin) }
+        let top = frames[page].minY * zoomScale - Self.margin
         return top...max(frames[page].maxY * zoomScale - bounds.height, top)
     }
 
@@ -95,12 +97,13 @@ final class PageCanvas: PKCanvasView {
     func placePage() {
         curtains.forEach { $0.isHidden = !flips }
         guard flips, frames.indices.contains(page) else {
-            if contentInset != .zero { contentInset = .zero }
+            let inset = UIEdgeInsets(top: Self.margin, left: 0, bottom: 0, right: 0)
+            if contentInset != inset { contentInset = inset }
             return
         }
         let (x, y) = (contentOffset.x, contentOffset.y)
         let (top, bottom) = (frames[page].minY * zoomScale, frames[page].maxY * zoomScale)
-        contentInset = UIEdgeInsets(top: -top, left: 0, bottom: bottom - contentSize.height, right: 0)
+        contentInset = UIEdgeInsets(top: Self.margin - top, left: 0, bottom: bottom - contentSize.height, right: 0)
         contentOffset = CGPoint(x: x, y: min(max(y, rows.lowerBound), rows.upperBound))
         for (curtain, y) in zip(curtains, [top - bounds.height, bottom]) {
             if curtain.superview == nil {
@@ -117,7 +120,7 @@ final class PageCanvas: PKCanvasView {
         guard frames.indices.contains(new) else { return }
         page = new
         placePage()
-        setContentOffset(CGPoint(x: contentOffset.x, y: min(frames[new].minY * zoomScale, rows.upperBound)), animated: false)
+        setContentOffset(CGPoint(x: contentOffset.x, y: min(frames[new].minY * zoomScale - Self.margin, rows.upperBound)), animated: false)
     }
 
     /// Scrolls to a part of the note.
@@ -165,14 +168,16 @@ final class PageCanvas: PKCanvasView {
         maximumZoomScale = 5
         if wasFitted || zoomScale < newFit { zoomScale = newFit }
         guard isFirst else { return }
-        contentOffset = .zero
+        contentOffset = CGPoint(x: 0, y: -Self.margin)
         pinchGestureRecognizer?.addTarget(self, action: #selector(pinch))
         onFirstFit()
     }
 
-    /// The point of the note in the top left corner. The margin above a turned page would belong to the page before it.
+    /// The point of the note in the top left corner. The margin above a page would belong to the page before it.
     var corner: CGPoint {
         var point = pagePoint(at: .zero)
+        let start = pagePoint(at: CGPoint(x: 0, y: Self.margin)).y
+        if let page = frames.first(where: { abs($0.minY - start) < 3 }) { point.y = page.minY }
         if flips, frames.indices.contains(page) { point.y = max(point.y, frames[page].minY) }
         return point
     }
@@ -183,13 +188,14 @@ final class PageCanvas: PKCanvasView {
         zoom(to: scale, keeping: pagePoint(at: middle), at: middle)
     }
 
-    /// Zooms and puts a point of the page in the top left corner.
+    /// Zooms and puts a point of the note in the top left corner, or the start of a page below the margin.
     func show(_ point: CGPoint, zoom: CGFloat) {
         if flips {
             page = position(at: point.y)
             placePage()
         }
-        self.zoom(to: zoom, keeping: point, at: .zero)
+        let isStart = frames.contains { abs($0.minY - point.y) < 3 }
+        self.zoom(to: zoom, keeping: point, at: CGPoint(x: 0, y: isStart ? Self.margin : 0))
     }
 
     private func pagePoint(at point: CGPoint) -> CGPoint {
@@ -448,6 +454,10 @@ struct NoteCanvas: UIViewRepresentable {
         private var lassoPoints: [CGPoint] = []
         /// Where the touch landed. Once the drag is recognized it can already be beside the handle.
         private var lassoStart = CGPoint.zero
+        /// Moves a sticky note with a finger.
+        private let cardPan = UIPanGestureRecognizer()
+        /// Whether that note was not picked before, and is let go at the end.
+        private var isCarrying = false
         /// What was picked with the lasso: positions in `drawing`, texts, cards, and the area around them.
         /// `capture` is what the lasso went around. With nothing there, both are the same.
         private var picked: (strokes: [Int], texts: [UUID], cards: [UUID], area: CGRect, capture: CGRect, drawing: PKDrawing)?
@@ -621,6 +631,11 @@ struct NoteCanvas: UIViewRepresentable {
             turn.allowedTouchTypes = shapeTap.allowedTouchTypes
             turn.delegate = self
             canvas.addGestureRecognizer(turn)
+            // On the canvas, because the layer passes on the touches of a finger beside the Pencil.
+            cardPan.addTarget(self, action: #selector(cardPanned))
+            cardPan.maximumNumberOfTouches = 1
+            cardPan.delegate = self
+            canvas.addGestureRecognizer(cardPan)
             canvas.addSubview(pullHint)
             // Otherwise a palm that lands first keeps the Pencil's touches away from it.
             hold.requiresExclusiveTouchType = false
@@ -645,6 +660,8 @@ struct NoteCanvas: UIViewRepresentable {
             canvas.panGestureRecognizer.require(toFail: turn)
             turn.require(toFail: pan)
             turn.require(toFail: lasso)
+            canvas.panGestureRecognizer.require(toFail: cardPan)
+            turn.require(toFail: cardPan)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(keyboardShown), name: UIResponder.keyboardDidShowNotification, object: nil)
         }
@@ -701,7 +718,8 @@ struct NoteCanvas: UIViewRepresentable {
                 tapWrites = touch.type == .pencil || parent.fingerDraws
                 return true
             }
-            if gesture == lasso, gesture.numberOfTouches == 0 { lassoStart = point }
+            if gesture == lasso || gesture == cardPan, gesture.numberOfTouches == 0 { lassoStart = point }
+            if gesture == cardPan { return movesCard(touch, at: point) }
             // Beside the texts a single tap then does not have to wait for a second one.
             if gesture == doubleTap { return text(at: point) != nil || isLassoing && sticky(at: point) != nil }
             if gesture == closingTap {
@@ -709,10 +727,12 @@ struct NoteCanvas: UIViewRepresentable {
                 // The dot of an i is a tap too, so near the text the Pencil always writes.
                 return !(touch.type == .pencil ? writingArea(around: frame) : frame).contains(point)
             }
+            // The text goes along with its note.
+            if gesture == pan, movesCard(touch, at: point) { return false }
             let isPicked = picked?.area.contains(point) == true || isOnPickedHandle(point)
             // Where a finger scrolls, it only selects when it lands on text of the PDF.
             if gesture == lasso, parent.tools.kind == .select, touch.type != .pencil, !parent.fingerDraws {
-                return pdfPages?.hasText(at: point) == true
+                return pdfPages?.hasText(at: point) == true && sticky(at: point) == nil
             }
             if gesture == lasso, isWriting { return isPicked }
             // There a finger only moves the shape that was just placed.
@@ -723,6 +743,21 @@ struct NoteCanvas: UIViewRepresentable {
             if gesture.numberOfTouches == 0 { grabbed = isPicked || isTaping ? nil : text(at: point).map { ($0.formula, $0.handle, point) } }
             // Beside the texts, which only the text tool allows here, a drag scrolls.
             return grabbed != nil
+        }
+
+        private func isOnPicked(_ point: CGPoint) -> Bool {
+            hasPicked && (picked?.area.contains(point) == true || isOnPickedHandle(point))
+        }
+
+        /// Whether a drag from here moves a sticky note, or what is picked, without the lasso.
+        private func movesCard(_ touch: UITouch, at point: CGPoint) -> Bool {
+            let type = NSNumber(value: touch.type.rawValue)
+            guard cardPan.isEnabled, cardPan.allowedTouchTypes.contains(type) else { return false }
+            if isOnPicked(point) { return !(lasso.isEnabled && lasso.allowedTouchTypes.contains(type)) }
+            guard tape(at: point) == nil, let card = self.card(at: point), card.color != nil else { return false }
+            // A chosen text is moved by itself, and so is one that only reaches over the note.
+            guard let text = self.text(at: point)?.formula else { return true }
+            return text.id != parent.selected && sheet?.contents(of: [card.id]).texts.contains(text.id) == true
         }
 
         /// The topmost text at a point on the page, and the handle of it that the point is on.
@@ -742,6 +777,8 @@ struct NoteCanvas: UIViewRepresentable {
 
         @objc private func tapped() {
             let point = tap.location(in: layer)
+            // A folded note opens at once with every tool.
+            if tape(at: point) == nil, text(at: point) == nil, let card = card(at: point), card.isFolded { return fold(card) }
             if (picked?.area ?? quote?.area)?.contains(point) == true {
                 showMenu(at: point)
                 return
@@ -753,7 +790,6 @@ struct NoteCanvas: UIViewRepresentable {
             if isShaping || isLassoing, formula == nil, pickShape(at: point) { return showMenu(at: point) }
             if formula == nil, let card = card(at: point) {
                 if isLassoing { return pickCard(card.id) }
-                if card.isFolded { return fold(card) }
                 if isSticking {
                     parent.ref.wantedCard = card.id
                     return parent.onPickCard()
@@ -822,7 +858,8 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         private func showPull(_ part: CGFloat, on canvas: UIScrollView) {
-            pullHint.show(abs(part), start: part < 0, flips: parent.flips, in: canvas.bounds)
+            pullHint.show(abs(part), start: part < 0, flips: parent.flips,
+                          in: canvas.bounds.inset(by: UIEdgeInsets(top: PageCanvas.margin, left: 0, bottom: 0, right: 0)))
         }
 
         /// How far the pages are pulled beyond their end, or below 0 beyond their start. 1 and -1 add a page.
@@ -987,7 +1024,7 @@ struct NoteCanvas: UIViewRepresentable {
             let view = UITextView()
             view.text = before.text
             view.font = before.font(size: layout.fontSize)
-            view.textColor = .black
+            view.textColor = before.inkColor
             view.backgroundColor = .clear
             view.textContainerInset = .zero
             view.textContainer.lineFragmentPadding = 0
@@ -1008,6 +1045,10 @@ struct NoteCanvas: UIViewRepresentable {
         func updateGestures() {
             for gesture in [tap, doubleTap, pan] { gesture.isEnabled = editing == nil }
             lasso.isEnabled = editing == nil && (isPicking || isWriting) && !isSticking
+            // Where a finger writes, only the tool for the notes moves them.
+            cardPan.isEnabled = editing == nil && (!parent.fingerDraws || isSticking)
+            cardPan.allowedTouchTypes = (isSticking ? [UITouch.TouchType.direct, .indirectPointer, .pencil] : [.direct, .indirectPointer])
+                .map { NSNumber(value: $0.rawValue) }
             shapeTap.isEnabled = editing == nil && isWriting && !parent.fingerDraws
             turn.isEnabled = editing == nil && parent.flips
             turn.minimumNumberOfTouches = parent.fingerDraws ? 2 : 1
@@ -1363,6 +1404,23 @@ struct NoteCanvas: UIViewRepresentable {
             change(sheet.drawing, texts: texts, cards: sheet.cards)
         }
 
+        /// Gives the text or the shape at a place of the window another color.
+        func paint(_ color: Int, at place: CGPoint) {
+            guard editing == nil, let canvas = layer.superview as? PKCanvasView,
+                  canvas.bounds.contains(canvas.convert(place, from: nil)) else { return }
+            let point = layer.convert(place, from: nil)
+            guard tape(at: point) == nil else { return }
+            if var text = self.text(at: point)?.formula {
+                text.color = color
+                return change(canvas.drawing, texts: [text.id: text])
+            }
+            let shape = canvas.drawing.shape(at: point, within: 16 / canvas.zoomScale)
+            guard !shape.isEmpty else { return }
+            var strokes = canvas.drawing.strokes
+            for index in shape { strokes[index] = strokes[index].painted(color) }
+            change(PKDrawing(strokes: strokes))
+        }
+
         // MARK: Level with others
 
         /// What is near on the screen, without what is being moved.
@@ -1644,16 +1702,35 @@ struct NoteCanvas: UIViewRepresentable {
             // Also when the tool changed on the way.
             if isErasingStrokes || erasing != nil { return eraseStrokes() }
             if !isLassoing, !isShaping, !isWriting { return selectText() }
-            var point = lasso.location(in: layer)
+            follow(lasso)
+        }
+
+        /// A finger moves a sticky note with every tool, or what is picked with the lasso.
+        @objc private func cardPanned() {
+            if cardPan.state == .began {
+                menu.dismissMenu()
+                parent.selected = nil
+                if !isOnPicked(lassoStart), let id = card(at: lassoStart)?.id, let inside = sheet?.contents(of: [id]) {
+                    pick(inside.strokes, texts: inside.texts, cards: [id])
+                    pickedOutline.removeFromSuperview()
+                    isCarrying = true
+                }
+            }
+            follow(cardPan)
+        }
+
+        /// Moves, resizes or turns what is picked, or draws around something else.
+        private func follow(_ gesture: UIPanGestureRecognizer) {
+            var point = gesture.location(in: layer)
             if isShaping {
                 point.x = min(max(point.x, 0), parent.pageSize.width)
                 point.y = min(max(point.y, 0), parent.pageSize.height)
             }
-            var distance = lasso.translation(in: layer)
-            if lasso.state == .began {
+            var distance = gesture.translation(in: layer)
+            if gesture.state == .began {
                 menu.dismissMenu()
                 let start = lassoStart
-                grabbedHandle = pickedHandle(at: start)
+                grabbedHandle = isCarrying ? nil : pickedHandle(at: start)
                 if let picked, hasPicked, grabbedHandle != nil || picked.area.contains(start), let ink = pickedInk {
                     let format = UIGraphicsImageRendererFormat()
                     format.scale = 2
@@ -1721,7 +1798,11 @@ struct NoteCanvas: UIViewRepresentable {
                     showLine(lassoShape(lassoPoints, isRectangle: parent.tools.lassoIsRectangle))
                 }
             }
-            guard lasso.state != .began, lasso.state != .changed else { return }
+            guard gesture.state != .began, gesture.state != .changed else { return }
+            defer {
+                if isCarrying { pick([]) }
+                isCarrying = false
+            }
             let (isMoving, points) = (ghost != nil, lassoPoints)
             cornerMark.path = nil
             hideGuides()
@@ -1729,7 +1810,7 @@ struct NoteCanvas: UIViewRepresentable {
             ghost?.removeFromSuperview()
             ghost = nil
             lassoPoints = []
-            guard lasso.state == .ended, let canvas = layer.superview as? PKCanvasView else {
+            guard gesture.state == .ended, let canvas = layer.superview as? PKCanvasView else {
                 pick(picked?.strokes ?? [], texts: picked?.texts ?? [], cards: picked?.cards ?? [], capture: picked?.capture)
                 return
             }
@@ -1761,7 +1842,7 @@ struct NoteCanvas: UIViewRepresentable {
                     capture: area.width >= 10 && area.height >= 10 ? area : nil)
             }
             // A shape is often adjusted several times. Its menu opens with a tap.
-            if let picked, isLassoing { showMenu(at: CGPoint(x: picked.area.midX, y: picked.area.minY)) }
+            if let picked, isLassoing, !isCarrying { showMenu(at: CGPoint(x: picked.area.midX, y: picked.area.minY)) }
         }
 
         /// Takes the picked cards and what is on them off the canvas while their picture is dragged. Nothing of this is saved.
@@ -1796,7 +1877,6 @@ struct NoteCanvas: UIViewRepresentable {
             }
             let fold = UIAction(title: card.isFolded ? "펼치기" : "접기") { [weak self] _ in
                 self?.fold(card)
-                self?.pickCard(card.id)
             }
             return [fold, UIMenu(title: "색", children: colors)]
         }
@@ -2099,13 +2179,13 @@ struct NoteCanvas: UIViewRepresentable {
                 let label = labels[formula.id] ?? TextLabel()
                 if label.superview == nil {
                     label.numberOfLines = 0
-                    label.textColor = .black
                     layer.addSubview(label)
                     labels[formula.id] = label
                 }
                 label.structure = formula.structure
                 label.text = formula.text
                 label.font = formula.font(size: layout.fontSize)
+                label.textColor = formula.inkColor
                 label.frame = layout.frame
                 label.isHidden = formula.id == editing?.before.id
                 if let editing, label.isHidden {
@@ -2187,7 +2267,7 @@ final class TextLabel: UILabel {
 
     override func drawText(in rect: CGRect) {
         guard let structure else { return super.drawText(in: rect) }
-        structure.draw(in: bounds, fontSize: font.pointSize)
+        structure.draw(in: bounds, fontSize: font.pointSize, ink: textColor)
     }
 }
 
