@@ -233,7 +233,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     /// Where the drag of the options began, and their place then.
     @State private var gripped: (touch: CGPoint, options: CGPoint)?
     /// A color on its way to a text or a shape.
-    @GestureState private var dragged: (color: Int, place: CGPoint)?
+    @State private var dragged: (color: Int, place: CGPoint)?
     /// Lets the glass slide to the next chosen tool.
     @Namespace private var glass
 
@@ -306,7 +306,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     }
 
     private var grip: some View {
-        Image(systemName: "circle.grid.2x3.fill")
+        Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
             .font(.footnote)
             .foregroundStyle(.white.opacity(0.6))
             .frame(width: 34, height: 46)
@@ -574,7 +574,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                 }
             }
             .buttonStyle(.plain)
-            .simultaneousGesture(paint(with: color))
+            .gesture(paint(with: color))
             .accessibilityLabel(ToolSettings.name(of: color))
             .accessibilityAddTraits(isOn ? .isSelected : [])
             .accessibilityHint(isOn ? "한 번 더 누르면 바로가기의 색을 바꾸거나 지웁니다" : "")
@@ -630,14 +630,13 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     }
 
     /// Dragged out of the options, a color can be dropped on a text or a shape. Along them the colors scroll.
-    private func paint(with color: Int) -> some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-            .updating($dragged) { drag, dragged, _ in
-                if dragged != nil || !box.contains(drag.location) { dragged = (color, drag.location) }
-            }
-            .onEnded { drag in
-                if !box.contains(drag.location) { ref.canvas?.paint(color, at: drag.location) }
-            }
+    private func paint(with color: Int) -> some UIGestureRecognizerRepresentable {
+        ColorDrag { place in
+            if dragged != nil || !box.contains(place) { dragged = (color, place) }
+        } onEnd: { place in
+            dragged = nil
+            if let place, !box.contains(place) { ref.canvas?.paint(color, at: place) }
+        }
     }
 
     private var widths: some View {
@@ -686,6 +685,37 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         .buttonStyle(.plain)
         .accessibilityLabel(name)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// A drag beside the scrolling of the colors, which a drag of SwiftUI would stop.
+private struct ColorDrag: UIGestureRecognizerRepresentable {
+    let onMove: (CGPoint) -> Void
+    /// Without a place when the drag was interrupted.
+    let onEnd: (CGPoint?) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let place = pan.location(in: nil)
+        switch pan.state {
+        case .began, .changed: onMove(place)
+        case .ended: onEnd(place)
+        default: onEnd(nil)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(
+            _ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { other is UIPanGestureRecognizer }
     }
 }
 

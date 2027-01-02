@@ -29,6 +29,7 @@ final class PageCanvas: PKCanvasView {
     private var fit: CGFloat?
     /// Empty space above the page, where the options of the tools float at first.
     static let margin: CGFloat = 56
+    private let head = UIView()
     /// Called once the size is known, which the place shown depends on.
     var onFirstFit: () -> Void = {}
     /// The point of the page between the two fingers when the pinch began.
@@ -55,8 +56,23 @@ final class PageCanvas: PKCanvasView {
     private let steps = UndoManager()
     override var undoManager: UndoManager? { steps }
 
+    /// The paper goes on behind the options of the tools, instead of an empty strip.
+    private func placeHead() {
+        if head.superview == nil {
+            head.backgroundColor = .white
+            head.isUserInteractionEnabled = false
+            insertSubview(head, at: 0)
+        }
+        let top = flips && frames.indices.contains(page) ? frames[page].minY * zoomScale : 0
+        // Above the curtain, which hides the page before.
+        head.layer.zPosition = flips ? 11 : 0
+        let place = CGRect(x: 0, y: top - Self.margin, width: contentSize.width, height: Self.margin)
+        if head.frame != place { head.frame = place }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        defer { placeHead() }
         fitWidth()
         guard bounds.size != placedSize else { return }
         placedSize = bounds.size

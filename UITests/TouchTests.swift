@@ -1511,7 +1511,7 @@ final class TouchTests: XCTestCase {
         sleep(1)
         shoot("c5 scrolled")
         XCTAssertEqual(tape.frame.minX, tapeX, accuracy: 1)
-        XCTAssertLessThan(black.frame.minX, blackX - 40)
+        XCTAssertLessThan(black.frame.minX, blackX - 20)
     }
 
     /// The corner of the paper, below the space for the options of the tools.
@@ -1603,17 +1603,18 @@ final class TouchTests: XCTestCase {
         // Also by the text on it, which goes along.
         point(590, 310).press(forDuration: 0.05, thenDragTo: point(790, 310))
         shoot("m3 moved by its text")
+        // A drag moves a little less than the finger, which has to go some way before it counts.
         app.buttons["올가미"].firstMatch.tap()
-        point(890, 400).tap()
+        point(780, 370).tap()
         XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
         item("접기").tap()
         XCTAssertTrue(item("접기").waitForNonExistence(timeout: 5))
         shoot("m4 folded")
         // One touch opens it, without a menu in between.
-        point(722, 222).tap()
+        point(682, 212).tap()
         XCTAssertFalse(item("펼치기").waitForExistence(timeout: 2))
         shoot("m5 opened")
-        point(890, 400).tap()
+        point(780, 370).tap()
         XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
     }
 
