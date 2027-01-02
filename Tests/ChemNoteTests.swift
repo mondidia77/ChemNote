@@ -691,8 +691,10 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual((0..<4).map { pdf.style(of: $0) }, [PageStyle(), PageStyle(), PageStyle(paper: .grid, color: 0x1C1C1E), PageStyle()])
         XCTAssertLessThan(try pixel(of: XCTUnwrap(pdf.thumbnail(of: 2)), x: 5, y: 5)[0], 60)
         XCTAssertGreaterThan(try pixel(of: XCTUnwrap(pdf.thumbnail(of: 0)), x: 5, y: 5)[0], 240)
-        let read = try XCTUnwrap(ReaderContent(note: pdf)?.document.page(at: 2)).thumbnail(of: CGSize(width: 350, height: 175), for: .cropBox)
-        XCTAssertLessThan(try pixel(of: read, x: 5, y: 5)[0], 60)
+        // Kept, because the document does not keep what draws on its pages.
+        let reader = try XCTUnwrap(ReaderContent(note: pdf))
+        let read = try XCTUnwrap(reader.document.page(at: 2)).thumbnail(of: CGSize(width: 350, height: 175), for: .cropBox)
+        try withExtendedLifetime(reader) { XCTAssertLessThan(try pixel(of: read, x: 5, y: 5)[0], 60) }
     }
 
     func testDeletesPagesWithWhatIsOnThem() throws {
