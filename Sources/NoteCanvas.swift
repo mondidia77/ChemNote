@@ -721,8 +721,10 @@ struct NoteCanvas: UIViewRepresentable {
             }
             // A shape that was picked while writing is let go by the next touch beside it.
             if isWriting, let area = picked?.area {
-                if area.contains(point) || isOnPickedHandle(point) { return true }
+                let writes = writesOnPicked(at: point)
+                if !writes, area.contains(point) || isOnPickedHandle(point) { return true }
                 if isTouch { DispatchQueue.main.async { if self.isWriting { self.pick([]) } } }
+                if writes { return false }
             }
             // The touch that closes the menu must not draw either.
             return menuIsOpen || isTyping || isPicking
@@ -752,7 +754,7 @@ struct NoteCanvas: UIViewRepresentable {
             if gesture == lasso, parent.tools.kind == .select, touch.type != .pencil, !parent.fingerDraws {
                 return pdfPages?.hasText(at: point) == true && sticky(at: point) == nil
             }
-            if gesture == lasso, isWriting { return isPicked }
+            if gesture == lasso, isWriting { return isPicked && !writesOnPicked(at: point) }
             // There a finger only moves the shape that was just placed.
             if gesture == lasso, isShaping, touch.type != .pencil, !parent.fingerDraws { return isPicked }
             // A tape can also begin on a text, to cover it.
@@ -763,6 +765,12 @@ struct NoteCanvas: UIViewRepresentable {
             return grabbed != nil
         }
 
+        /// A note that was picked while writing only keeps its handle, so the Pencil can write on it at once.
+        private func writesOnPicked(at point: CGPoint) -> Bool {
+            guard isWriting, let picked, !picked.cards.isEmpty else { return false }
+            return picked.area.contains(point) && !isOnPickedHandle(point)
+        }
+
         private func isOnPicked(_ point: CGPoint) -> Bool {
             hasPicked && (picked?.area.contains(point) == true || isOnPickedHandle(point))
         }
@@ -771,7 +779,7 @@ struct NoteCanvas: UIViewRepresentable {
         private func movesCard(_ touch: UITouch, at point: CGPoint) -> Bool {
             let type = NSNumber(value: touch.type.rawValue)
             guard cardPan.isEnabled, cardPan.allowedTouchTypes.contains(type) else { return false }
-            if isOnPicked(point) { return !(lasso.isEnabled && lasso.allowedTouchTypes.contains(type)) }
+            if isOnPicked(point), !writesOnPicked(at: point) { return !(lasso.isEnabled && lasso.allowedTouchTypes.contains(type)) }
             guard tape(at: point) == nil, let card = self.card(at: point), card.color != nil else { return false }
             // A chosen text is moved by itself, and so is one that only reaches over the note.
             guard let text = self.text(at: point)?.formula else { return true }
@@ -842,7 +850,8 @@ struct NoteCanvas: UIViewRepresentable {
 
         @objc private func shapeTapped() {
             let point = shapeTap.location(in: layer)
-            if pickShape(at: point) { showMenu(at: point) }
+            if pickShape(at: point) { return showMenu(at: point) }
+            if let note = sticky(at: point) { pickCard(note.id) }
         }
 
         @objc private func pasteHeld() {
@@ -914,10 +923,10 @@ struct NoteCanvas: UIViewRepresentable {
             let point = shapeTap.location(in: layer)
             // Those have their own taps.
             guard picked == nil, tape(at: point) == nil, text(at: point) == nil else { return false }
-            return !canvas.drawing.shape(at: point, within: 16 / canvas.zoomScale).isEmpty
+            return sticky(at: point) != nil || !canvas.drawing.shape(at: point, within: 16 / canvas.zoomScale).isEmpty
         }
 
-        /// On a shape the canvas must not open its own menu.
+        /// On a shape or a note the canvas must not open its own menu.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             // Its own menu pastes only ink. Which kind of recognizer opens that one is not documented.
             if gesture == pasteHold { return !(other is UIPanGestureRecognizer || other is UIPinchGestureRecognizer) }

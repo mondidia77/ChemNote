@@ -1616,6 +1616,29 @@ final class TouchTests: XCTestCase {
         shoot("m5 opened")
         point(780, 370).tap()
         XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
+        point(300, 600).tap()
+        XCTAssertTrue(item("접기").waitForNonExistence(timeout: 5))
+
+        // With the pen a touch offers the same, and a drag still moves the note.
+        pen.tap()
+        point(780, 370).tap()
+        XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
+        XCTAssertTrue(pen.isSelected)
+        shoot("m6 touched with the pen")
+        point(780, 370).press(forDuration: 0.05, thenDragTo: point(780, 470))
+        XCTAssertTrue(item("접기").waitForNonExistence(timeout: 5))
+        shoot("m7 moved after that")
+        // Below its old place.
+        point(780, 470).tap()
+        XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
+        point(300, 600).tap()
+        XCTAssertTrue(item("접기").waitForNonExistence(timeout: 5))
+        point(780, 470).tap()
+        XCTAssertTrue(item("접기").waitForExistence(timeout: 5))
+        item("접기").tap()
+        XCTAssertTrue(item("접기").waitForNonExistence(timeout: 5))
+        shoot("m8 folded with the pen")
+        XCTAssertTrue(pen.isSelected)
     }
 
     func testMovesTheOptionsAndDropsColors() throws {
