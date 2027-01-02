@@ -1564,6 +1564,38 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(Note())).cards)
     }
 
+    func testStickyNotesStayOnTop() throws {
+        let note = Card(frame: CGRect(x: 200, y: 200, width: 200, height: 200), color: 0xFAE16B)
+        func square(_ x: CGFloat) -> PKStroke {
+            let points = [(x, 250), (x + 100, 250), (x + 100, 350), (x, 350), (x, 250)].map { CGPoint(x: $0.0, y: $0.1) }
+            return CleanShape(points: points).stroke(with: PKInkingTool(.pen, color: .black, width: 3))
+        }
+        var page = Sheet(drawing: PKDrawing(strokes: [square(20), square(140), square(250)]), formulas: [], cards: [note])
+        XCTAssertFalse(page.tuck([0]), "beside the note")
+        XCTAssertFalse(page.tuck([2]), "on the note")
+        XCTAssertTrue(page.tuck([1]))
+        XCTAssertEqual(page.drawing.strokes.count, 2)
+        XCTAssertEqual(page.cards[0].inkBelow?.strokes.count, 1)
+        XCTAssertEqual(page.pull(at: CGPoint(x: 20, y: 300), within: 5), [], "was not below it")
+        XCTAssertEqual(page.pull(at: CGPoint(x: 140, y: 300), within: 5), [2])
+        XCTAssertEqual(page.drawing.strokes.count, 3)
+        XCTAssertEqual(page.cards[0].inkBelow?.strokes.count, 0)
+        // A picture goes below the note and leaves what is on it.
+        page.put(Card(frame: CGRect(x: 100, y: 200, width: 300, height: 300), photo: UUID()))
+        XCTAssertEqual(page.cards.last?.id, note.id)
+        XCTAssertEqual(page.drawing.strokes.count, 1)
+
+        let text = CGRect(x: 100, y: 250, width: 150, height: 30)
+        XCTAssertEqual(notes(over: text, in: [note]), [note.frame])
+        XCTAssertEqual(notes(over: text.offsetBy(dx: 120, dy: 0), in: [note]), [], "written on it")
+        XCTAssertEqual(notes(over: text.offsetBy(dx: -90, dy: 0), in: [note]), [])
+        let area = CGRect(x: 0, y: 50, width: 1000, height: 700)
+        XCTAssertEqual(OptionsSide.nearest(to: CGPoint(x: 90, y: 400), in: area), .leading)
+        XCTAssertEqual(OptionsSide.nearest(to: CGPoint(x: 900, y: 400), in: area), .trailing)
+        XCTAssertEqual(OptionsSide.nearest(to: CGPoint(x: 500, y: 100), in: area), .top)
+        XCTAssertEqual(OptionsSide.nearest(to: CGPoint(x: 500, y: 700), in: area), .bottom)
+    }
+
     func testAlignsWithNeighbors() {
         let box = CGRect(x: 104, y: 300, width: 50, height: 40)
         let others = [CGRect(x: 100, y: 0, width: 80, height: 30), CGRect(x: 400, y: 297, width: 60, height: 50)]

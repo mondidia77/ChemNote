@@ -1643,19 +1643,75 @@ final class TouchTests: XCTestCase {
         app.buttons["실행 취소"].firstMatch.tap()
         shoot("d2 shape undone")
 
-        let grip = app.descendants(matching: .any)["도구 막대 옮기기"].firstMatch
-        let before = grip.frame
-        let hold = grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        hold.press(forDuration: 0.1, thenDragTo: hold.withOffset(CGVector(dx: -120, dy: 300)))
-        shoot("d3 options moved")
-        XCTAssertEqual(grip.frame.minX, before.minX - 120, accuracy: 15)
-        XCTAssertEqual(grip.frame.minY, before.minY + 300, accuracy: 15)
-        // They still work there, and the page can be used where they were.
+        // Taken anywhere beside the colors, and let go near a side of the page.
+        let options = app.descendants(matching: .any)["도구 막대"].firstMatch
+        let undo = app.buttons["실행 취소"].firstMatch
+        let (before, undoPlace) = (options.frame, undo.frame)
+        XCTAssertGreaterThan(before.width, before.height)
+        func move(to place: XCUICoordinate) {
+            app.buttons["펜 종류"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: place)
+            sleep(1)
+        }
+        move(to: point(60, 300))
+        shoot("d3 options at the left")
+        XCTAssertGreaterThan(options.frame.height, options.frame.width)
+        XCTAssertLessThan(options.frame.midX, 60)
+        // They still work there, and a color is taken out of them too.
         app.buttons["빨강"].firstMatch.tap()
         XCTAssertTrue(app.buttons["빨강"].firstMatch.isSelected)
+        drop("파랑", point(800, 300))
+        shoot("d4 painted from the left")
         pen.tap()
         XCTAssertTrue(app.sliders.firstMatch.waitForExistence(timeout: 5))
-        shoot("d4 kinds of pens there")
+        shoot("d5 kinds of pens there")
+        point(600, 560).tap()
+        app.buttons["지우개"].firstMatch.tap()
+        shoot("d6 eraser at the left")
+        app.buttons["문지른 만큼"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["문지른 만큼"].firstMatch.isSelected)
+        pen.tap()
+        move(to: point(1120, 300))
+        shoot("d7 options at the right")
+        XCTAssertGreaterThan(options.frame.midX, 1100)
+        XCTAssertGreaterThan(options.frame.height, options.frame.width)
+        move(to: point(600, 600))
+        shoot("d8 options at the bottom")
+        XCTAssertGreaterThan(options.frame.midY, 700)
+        XCTAssertGreaterThan(options.frame.width, options.frame.height)
+        XCTAssertEqual(undo.frame, undoPlace)
+        for tool in ["올가미", "도형", "구조식 그리기", "가림 테이프", "포스트잇"] {
+            app.buttons[tool].firstMatch.tap()
+            shoot("d9 \(tool)")
+        }
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH '니다.'")).count, 0)
+    }
+
+    /// Shapes, texts and structures that reach under a sticky note, folded too.
+    func testStickyNotesStayOnTop() throws {
+        let (app, point, shoot) = try open(Note(title: "Top", formulas: [
+            Formula(text: "reaches under the note", ink: PKDrawing(), origin: CGPoint(x: 100, y: 150), fontSize: 40),
+            Formula(text: "folded", ink: PKDrawing(), origin: CGPoint(x: 800, y: 150), fontSize: 40)
+        ], cards: [
+            Card(frame: CGRect(x: 400, y: 100, width: 260, height: 260), color: 0xFAE16B),
+            Card(frame: CGRect(x: 820, y: 150, width: 260, height: 260), color: 0xFFA3A8, ink: PKDrawing())
+        ]), ["-fingerDraws", "<false/>"])
+        app.buttons["도형"].firstMatch.tap()
+        point(250, 480).tap()
+        shoot("t1 shape beside it")
+        // Over the left side of the note, and let go with a tap beside it.
+        point(250, 480).press(forDuration: 0.05, thenDragTo: point(310, 200))
+        shoot("t2 held over it")
+        point(900, 560).tap()
+        sleep(1)
+        shoot("t3 below it")
+        // Its visible part can still be taken.
+        point(280, 210).tap()
+        shoot("t4 taken again")
+        point(280, 210).press(forDuration: 0.05, thenDragTo: point(200, 480))
+        point(900, 560).tap()
+        sleep(1)
+        shoot("t5 beside it again")
     }
 
     func testErasesTapesAndOnlyTheHighlighter() throws {

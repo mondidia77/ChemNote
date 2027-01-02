@@ -53,9 +53,9 @@ final class ReaderContent: NSObject, PDFDocumentDelegate {
     /// The topmost tape at a point of the note.
     func tape(at point: CGPoint) -> Tape? { note.tapes?.last { $0.frame.contains(point) } }
 
-    /// The topmost card at a point of the note, when it is folded.
+    /// Folded notes lie above everything else.
     func foldedCard(at point: CGPoint) -> Card? {
-        note.cards?.last { $0.shown.contains(point) }.flatMap { $0.isFolded ? $0 : nil }
+        note.cards?.last { $0.isFolded && $0.shown.contains(point) }
     }
 
     /// Draws the writing over a page of this size, whose bottom left corner is at the origin. Called on background threads.

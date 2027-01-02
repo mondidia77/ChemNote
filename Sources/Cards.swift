@@ -83,6 +83,56 @@ extension Card {
     }
 }
 
+/// The open sticky notes that lie on a text. Not the one it is written on, nor those below that.
+func notes(over text: CGRect, in cards: [Card]?) -> [CGRect] {
+    let notes = (cards ?? []).filter { $0.color != nil && !$0.isFolded && $0.frame.intersects(text) }.map(\.frame)
+    let own = notes.lastIndex { $0.contains(CGPoint(x: text.midX, y: text.midY)) }
+    return Array(notes[(own.map { $0 + 1 } ?? 0)...])
+}
+
+/// All of an area but the sticky notes on it.
+func uncovered(_ area: CGRect, by notes: [CGRect]) -> CGPath {
+    notes.reduce(CGPath(rect: area, transform: nil)) { $0.subtracting(CGPath(rect: $1, transform: nil)) }
+}
+
+/// Sticky notes stay above everything that is not written on them.
+extension Sheet {
+    /// Lays a card on the page, but pictures and graphs below the sticky notes.
+    mutating func put(_ card: Card) {
+        let first = card.color == nil ? cards.firstIndex { $0.color != nil } : nil
+        cards.insert(card, at: first ?? cards.count)
+        lay(card.id)
+    }
+
+    /// Puts a shape below the sticky note it reaches over, unless it lies on that. Returns whether it did.
+    mutating func tuck(_ shape: [Int]) -> Bool {
+        let strokes = drawing.strokes
+        guard let index = cards.lastIndex(where: { card in
+            card.color != nil && !card.isFolded && shape.contains { strokes[$0].crosses(card.frame) }
+        }) else { return false }
+        let (note, area) = (cards[index].frame, shape.reduce(CGRect.null) { $0.union(strokes[$1].renderBounds) })
+        if note.contains(CGPoint(x: area.midX, y: area.midY)), area.width <= note.width, area.height <= note.height { return false }
+        cards[index].inkBelow = PKDrawing(strokes: (cards[index].inkBelow?.strokes ?? []) + shape.map { strokes[$0] })
+        drawing = PKDrawing(strokes: strokes.indices.filter { !shape.contains($0) }.map { strokes[$0] })
+        return true
+    }
+
+    /// Takes the shape at a point out from below a sticky note. Returns its strokes, or none when no part of it was there.
+    mutating func pull(at point: CGPoint, within radius: CGFloat) -> [Int] {
+        for index in cards.indices.reversed() where cards[index].color != nil {
+            guard let below = cards[index].inkBelow?.strokes else { continue }
+            let shape = PKDrawing(strokes: below + drawing.strokes).shape(at: point, within: radius)
+            let hidden = shape.filter { $0 < below.count }
+            guard !hidden.isEmpty else { continue }
+            cards[index].inkBelow = PKDrawing(strokes: below.indices.filter { !hidden.contains($0) }.map { below[$0] })
+            let count = drawing.strokes.count
+            drawing = PKDrawing(strokes: drawing.strokes + hidden.map { below[$0] })
+            return shape.filter { $0 >= below.count }.map { $0 - below.count } + Array(count..<count + hidden.count)
+        }
+        return []
+    }
+}
+
 final class CardView: UIView {
     let card: Card
 

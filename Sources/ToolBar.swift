@@ -211,6 +211,30 @@ extension Font {
     static let toolIcon = Font.system(size: 19)
 }
 
+/// The side of the page where the options of the tools are.
+enum OptionsSide: String {
+    case top, bottom, leading, trailing
+
+    var isVertical: Bool { self == .leading || self == .trailing }
+
+    var alignment: Alignment {
+        switch self {
+        case .top: .top
+        case .bottom: .bottom
+        case .leading: .leading
+        case .trailing: .trailing
+        }
+    }
+
+    static func nearest(to place: CGPoint, in area: CGRect) -> OptionsSide {
+        let distances: [(OptionsSide, CGFloat)] = [
+            (.top, place.y - area.minY), (.bottom, area.maxY - place.y),
+            (.leading, place.x - area.minX), (.trailing, area.maxX - place.x)
+        ]
+        return distances.min { $0.1 < $1.1 }?.0 ?? .top
+    }
+}
+
 /// The tools, and over the page undo and the options of the current tool.
 struct ToolBar<Leading: View, Trailing: View>: View {
     @Binding var settings: ToolSettings
@@ -226,12 +250,12 @@ struct ToolBar<Leading: View, Trailing: View>: View {
     @State private var changing: Int?
     @State private var showingColors = false
     @State private var asksToAdd = false
-    /// The place of the options, from 0 at the top left to 1 at the bottom right.
-    @AppStorage("optionsX") private var optionsX = 0.5
-    @AppStorage("optionsY") private var optionsY = 0.0
+    @AppStorage("optionsSide") private var chosenSide = OptionsSide.top
     @State private var box = CGRect.zero
-    /// Where the drag of the options began, and their place then.
-    @State private var gripped: (touch: CGPoint, options: CGPoint)?
+    /// The part of the options that scrolls.
+    @State private var scrollBox = CGRect.zero
+    /// Where the finger took the options, and where it is now.
+    @State private var moving: (start: CGPoint, place: CGPoint)?
     /// A color on its way to a text or a shape.
     @State private var dragged: (color: Int, place: CGPoint)?
     /// Lets the glass slide to the next chosen tool.
@@ -248,7 +272,25 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                 let corner = bar.frame(in: .global).origin
                 // Nothing to choose while reading.
                 if settings.kind != .read, area.width > 0 {
-                    floatingOptions.offset(x: area.minX - corner.x, y: area.minY - corner.y)
+                    Group {
+                        undoButtons
+                            .padding(.leading, 8)
+                            .padding(.top, 5)
+                            .frame(width: area.width, height: area.height, alignment: .topLeading)
+                        if hasOptions { floatingOptions }
+                    }
+                    .offset(x: area.minX - corner.x, y: area.minY - corner.y)
+                }
+                if let moving, isFar {
+                    icon(of: settings.kind)
+                        .font(.toolIcon)
+                        .foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(Color.night, in: RoundedRectangle(cornerRadius: 14))
+                        .environment(\.colorScheme, .dark)
+                        .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+                        .position(x: moving.place.x - corner.x, y: moving.place.y - corner.y)
+                        .allowsHitTesting(false)
                 }
                 if let dragged {
                     Circle()
@@ -269,59 +311,85 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         }
     }
 
-    /// Undo and the options of the tool, which lie over the page where the user puts them.
+    private var undoButtons: some View {
+        HStack(spacing: 0) {
+            iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
+            iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 46)
+        .background(Color.night, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var hasOptions: Bool {
+        switch settings.kind {
+        case .read, .lasso, .structure, .text: false
+        case .pen, .highlighter, .eraser, .shape, .tape, .select, .sticky: true
+        }
+    }
+
+    /// The only explanation is a line of text.
+    private var side: OptionsSide { settings.kind == .select ? .top : chosenSide }
+
+    private var line: AnyLayout { side.isVertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4)) }
+
+    /// The options of the tool, which lie over the page at the side where the user puts them.
     private var floatingOptions: some View {
-        HStack(spacing: 4) {
-            grip
-            HStack(spacing: 0) {
-                iconButton("실행 취소", "arrow.uturn.backward") { ref.view?.undoManager?.undo() }
-                iconButton("다시 실행", "arrow.uturn.forward") { ref.view?.undoManager?.redo() }
-            }
-            if settings.kind != .text {
-                separator
-                if isWriting { penMenu }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) { choices }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) { choices }
+        line {
+            fixedChoices
+            if isWriting || settings.kind == .shape || settings.kind == .sticky {
+                let axis: Axis.Set = side.isVertical ? .vertical : .horizontal
+                ViewThatFits(in: axis) {
+                    line { scrollingChoices }
+                    ScrollView(axis, showsIndicators: false) {
+                        line { scrollingChoices }
                     }
                     // The choices of another tool start from their beginning.
                     .id(settings.kind)
                 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scrollBox = $0 }
             }
         }
-        .padding(.trailing, 10)
-        .frame(height: 46)
-        .background(Color.night, in: Capsule())
+        .padding(side.isVertical ? .vertical : .horizontal, 8)
+        .frame(width: side.isVertical ? 46 : nil, height: side.isVertical ? nil : 46)
+        .background(Color.night, in: RoundedRectangle(cornerRadius: 14))
+        .contentShape(Rectangle())
         .environment(\.colorScheme, .dark)
         .tint(.starlight)
+        .shadow(color: .black.opacity(0.2), radius: 5, y: 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("도구 막대")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { box = $0 }
-        .offset(x: 8 + room.width * optionsX, y: 5 + room.height * optionsY)
-        .frame(width: max(area.width - 16, 0), height: area.height, alignment: .topLeading)
-    }
-
-    /// How far the options can be moved.
-    private var room: CGSize {
-        CGSize(width: max(area.width - 16 - box.width, 0), height: max(area.height - 10 - box.height, 0))
-    }
-
-    private var grip: some View {
-        Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
-            .font(.footnote)
-            .foregroundStyle(.white.opacity(0.6))
-            .frame(width: 34, height: 46)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { drag in
-                    let start = gripped.flatMap { $0.touch == drag.startLocation ? $0.options : nil } ?? CGPoint(x: optionsX, y: optionsY)
-                    gripped = (drag.startLocation, start)
-                    if room.width > 0 { optionsX = min(max(start.x + drag.translation.width / room.width, 0), 1) }
-                    if room.height > 0 { optionsY = min(max(start.y + drag.translation.height / room.height, 0), 1) }
+        .gesture(
+            FreeDrag { start, way in
+                guard scrollBox.contains(start), settings.kind != .eraser, settings.kind != .tape, settings.kind != .select else { return true }
+                // There a color is taken out, or the colors scroll along the options.
+                return settings.kind == .sticky && (side.isVertical ? abs(way.x) > abs(way.y) : abs(way.y) > abs(way.x))
+            } onMove: { place in
+                moving = (moving?.start ?? place, place)
+            } onEnd: { place in
+                withAnimation(.smooth(duration: 0.3)) {
+                    if isFar, let place { chosenSide = .nearest(to: place, in: area) }
+                    moving = nil
                 }
-            )
-            .accessibilityElement()
-            .accessibilityLabel("도구 막대 옮기기")
+            }
+        )
+        // Follows the finger at first, and is then carried as the icon of the tool.
+        .offset(isFar ? .zero : way)
+        .opacity(isFar ? 0 : 1)
+        .animation(.easeOut(duration: 0.15), value: isFar)
+        .padding(.leading, side == .top ? 112 : 8)
+        // In the middle, as long as there is room beside undo.
+        .padding(.trailing, side == .top && area.width > 700 ? 112 : 8)
+        .padding(.vertical, side.isVertical ? 56 : 5)
+        .frame(width: area.width, height: area.height, alignment: side.alignment)
     }
+
+    private var way: CGSize {
+        moving.map { CGSize(width: $0.place.x - $0.start.x, height: $0.place.y - $0.start.y) } ?? .zero
+    }
+
+    private var isFar: Bool { hypot(way.width, way.height) > 50 }
 
     private var isWriting: Bool { settings.kind == .pen || settings.kind == .highlighter }
 
@@ -356,70 +424,83 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         Color(hex: settings.usesHighlighter ? settings.highlighterColor : settings.penColor)
     }
 
-    /// Stays in place while the choices beside it scroll.
-    @ViewBuilder private var penMenu: some View {
+    private var penMenu: some View {
         button("펜 종류", isOn: false) { showingOptions = true } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: side.isVertical ? 1 : 6) {
                 PenIcon(type: settings.pen, color: inkColor)
-                Text(ToolSettings.pens.first { $0.type == settings.pen }?.name ?? "").font(.subheadline)
+                if !side.isVertical { Text(ToolSettings.pens.first { $0.type == settings.pen }?.name ?? "").font(.subheadline) }
                 Image(systemName: "chevron.down").font(.caption2)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, side.isVertical ? 0 : 8)
             .fixedSize()
         }
         .popover(isPresented: Binding(get: { showingOptions && isWriting }, set: { showingOptions = $0 })) {
             lightPopover { options }
         }
-        separator
     }
 
     private func choosePen() {
         if isWriting { showingOptions = true } else { settings.pen = settings.pen }
     }
 
-    @ViewBuilder private var choices: some View {
+    /// Stay in place while the others scroll.
+    @ViewBuilder private var fixedChoices: some View {
         switch settings.kind {
-        case .read:
+        case .read, .lasso, .structure, .text, .sticky:
             EmptyView()
         case .select:
-            hint("읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.")
+            Text("읽기에서 선택되지 않는 스캔한 글자 위를 끄세요. 글자를 읽는 데 몇 초 걸립니다.").font(.footnote).foregroundStyle(.secondary)
         case .pen, .highlighter:
+            penMenu
             widths
             separator
-            colors
         case .shape:
             widths
             separator
-            colors
-            separator
-            hint("누르면 \(settings.shape.name) 도형이 놓이고, 끌면 원하는 크기로 그려집니다. 도형 버튼을 한 번 더 누르면 종류를 고릅니다.")
         case .eraser:
-            Picker("지우개 방식", selection: Binding(
-                get: { settings.erasesHighlighterOnly ? 2 : settings.erasesStrokes ? 0 : 1 },
-                set: {
-                    settings.erasesHighlighterOnly = $0 == 2
-                    if $0 != 2 { settings.erasesStrokes = $0 == 0 }
+            if side.isVertical {
+                ForEach(0..<3, id: \.self) { way in
+                    button(Self.eraserWays[way], isOn: eraserWay.wrappedValue == way, group: "eraser") { eraserWay.wrappedValue = way } label: {
+                        word(Self.eraserWays[way])
+                    }
                 }
-            )) {
-                Text("획 단위").tag(0)
-                Text("문지른 만큼").tag(1)
-                Text("형광펜만").tag(2)
+            } else {
+                Picker("지우개 방식", selection: eraserWay) {
+                    ForEach(0..<3, id: \.self) { Text(Self.eraserWays[$0]).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
             separator
             widths
-        case .structure:
-            hint("빈 곳을 누르거나 선을 그으면 구조식을 새로 그리고, 구조식을 누르면 편집합니다.")
-        case .lasso:
-            hint("감싸면 변환·캡처·복사 메뉴가 나오고, 빈 곳을 길게 누르면 붙여넣습니다. 올가미를 한 번 더 누르면 모양을 고릅니다.")
-        case .text:
-            EmptyView()
         case .tape:
-            Button("모두 가리기") { hideTapes(true) }.disabled(tapes?.contains { !$0.isHiding } != true)
-            Button("모두 보기") { hideTapes(false) }.disabled(tapes?.contains(where: \.isHiding) != true)
-            hint("끌면 테이프가 붙고, 테이프를 누르면 보였다 가려집니다. 지우개로 문지르면 떼어집니다.")
-        case .sticky:
+            Button { hideTapes(true) } label: { word("모두 가리기") }.disabled(tapes?.contains { !$0.isHiding } != true)
+            Button { hideTapes(false) } label: { word("모두 보기") }.disabled(tapes?.contains(where: \.isHiding) != true)
+        }
+    }
+
+    private static var eraserWays: [String] { ["획 단위", "문지른 만큼", "형광펜만"] }
+
+    private var eraserWay: Binding<Int> {
+        Binding {
+            settings.erasesHighlighterOnly ? 2 : settings.erasesStrokes ? 0 : 1
+        } set: {
+            settings.erasesHighlighterOnly = $0 == 2
+            if $0 != 2 { settings.erasesStrokes = $0 == 0 }
+        }
+    }
+
+    /// In two lines where the options are narrow.
+    @ViewBuilder private func word(_ text: String) -> some View {
+        if side.isVertical {
+            Text(text.replacing(" ", with: "\n")).font(.caption2).multilineTextAlignment(.center).frame(width: 44, height: 44)
+        } else {
+            Text(text).padding(.horizontal, 8).frame(height: 44)
+        }
+    }
+
+    @ViewBuilder private var scrollingChoices: some View {
+        if settings.kind == .sticky {
             ForEach(ToolSettings.stickyColors, id: \.color) { name, color in
                 let isOn = settings.stickyColor == color
                 Button { settings.stickyColor = color } label: {
@@ -428,15 +509,15 @@ struct ToolBar<Leading: View, Trailing: View>: View {
                         .frame(width: 24, height: 24)
                         .padding(5)
                         .background(isOn ? Color.white.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 10))
-                        .frame(width: 40, height: 44)
+                        .frame(width: side.isVertical ? 44 : 40, height: side.isVertical ? 40 : 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("포스트잇 \(name)")
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
-            separator
-            hint("누른 곳에 붙습니다.")
+        } else {
+            colors
         }
     }
 
@@ -444,12 +525,19 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         tapes = tapes?.map { Tape(id: $0.id, frame: $0.frame, isHiding: isHiding) }
     }
 
-    private func hint(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary)
+    private var separator: some View {
+        Rectangle()
+            .fill(.white.opacity(0.2))
+            .frame(width: side.isVertical ? 24 : 1, height: side.isVertical ? 1 : 24)
+            .padding(side.isVertical ? .vertical : .horizontal, 6)
     }
 
-    private var separator: some View {
-        Divider().frame(height: 24).padding(.horizontal, 6)
+    @ViewBuilder private func icon(of kind: ToolSettings.Kind) -> some View {
+        switch kind {
+        case .pen, .highlighter: PenIcon(type: settings.pen, color: inkColor)
+        case .tape: TapeIcon()
+        default: Image(systemName: kind == .lasso && settings.lassoIsRectangle ? "rectangle.dashed" : kind.icon)
+        }
     }
 
     private func toolButton(_ kind: ToolSettings.Kind) -> some View {
@@ -457,11 +545,7 @@ struct ToolBar<Leading: View, Trailing: View>: View {
         return button(kind.name, isOn: isOn, group: "tool") {
             if isOn, kind.hasOptions { showingOptions = true } else { settings.kind = kind }
         } label: {
-            if kind == .tape {
-                TapeIcon()
-            } else {
-                Image(systemName: kind == .lasso && settings.lassoIsRectangle ? "rectangle.dashed" : kind.icon)
-            }
+            icon(of: kind)
         }
         .accessibilityHint(isOn && kind.hasOptions ? "한 번 더 누르면 종류를 고릅니다" : "")
         .popover(isPresented: Binding(get: { showingOptions && isOn }, set: { showingOptions = $0 })) {
@@ -625,13 +709,13 @@ struct ToolBar<Leading: View, Trailing: View>: View {
             .frame(width: 24, height: 24)
             .padding(5)
             .background(isOn ? Color.white.opacity(0.3) : .clear, in: Circle())
-            .frame(width: 40, height: 44)
+            .frame(width: side.isVertical ? 44 : 40, height: side.isVertical ? 40 : 44)
             .contentShape(Rectangle())
     }
 
     /// Dragged out of the options, a color can be dropped on a text or a shape. Along them the colors scroll.
     private func paint(with color: Int) -> some UIGestureRecognizerRepresentable {
-        ColorDrag { place in
+        FreeDrag { _, _ in true } onMove: { place in
             if dragged != nil || !box.contains(place) { dragged = (color, place) }
         } onEnd: { place in
             dragged = nil
@@ -689,7 +773,9 @@ struct ToolBar<Leading: View, Trailing: View>: View {
 }
 
 /// A drag beside the scrolling of the colors, which a drag of SwiftUI would stop.
-private struct ColorDrag: UIGestureRecognizerRepresentable {
+private struct FreeDrag: UIGestureRecognizerRepresentable {
+    /// Whether a drag from a place of the window in this direction counts.
+    let begins: (CGPoint, CGPoint) -> Bool
     let onMove: (CGPoint) -> Void
     /// Without a place when the drag was interrupted.
     let onEnd: (CGPoint?) -> Void
@@ -710,9 +796,21 @@ private struct ColorDrag: UIGestureRecognizerRepresentable {
         }
     }
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) { context.coordinator.begins = begins }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(begins: begins) }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var begins: (CGPoint, CGPoint) -> Bool
+
+        init(begins: @escaping (CGPoint, CGPoint) -> Bool) { self.begins = begins }
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            let (place, way) = (pan.location(in: nil), pan.translation(in: nil))
+            return begins(CGPoint(x: place.x - way.x, y: place.y - way.y), way)
+        }
+
         func gestureRecognizer(
             _ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool { other is UIPanGestureRecognizer }

@@ -36,14 +36,19 @@ extension Note {
 
     /// Draws the cards, handwriting, texts and tapes in a part of the note. The context must be the current one and have the origin of the note.
     func drawWriting(_ frame: CGRect, in context: CGContext, inkScale: CGFloat) {
-        for card in cards ?? [] { card.drawOnPage(in: frame, scale: inkScale) }
+        for card in cards ?? [] where !card.isFolded { card.drawOnPage(in: frame, scale: inkScale) }
         if drawing.strokes.contains(where: { $0.renderBounds.intersects(frame) }) {
             drawing.ink(in: frame, scale: inkScale).draw(in: frame)
         }
         for formula in formulas {
             guard let layout = formula.layout, layout.frame.intersects(frame) else { continue }
+            context.saveGState()
+            context.addPath(uncovered(frame, by: notes(over: layout.frame, in: cards)))
+            context.clip()
             formula.draw()
+            context.restoreGState()
         }
+        for card in cards ?? [] where card.isFolded { card.drawOnPage(in: frame, scale: inkScale) }
         context.setFillColor(Tape.color.cgColor)
         for tape in tapes ?? [] where tape.isHiding { context.fill(tape.frame) }
     }

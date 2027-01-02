@@ -289,17 +289,17 @@ struct Sheet {
     mutating func lay(_ id: UUID) {
         guard let index = cards.firstIndex(where: { $0.id == id }), !cards[index].isFolded else { return }
         let frame = cards[index].frame
-        let isCovered = drawing.strokes.map { stroke in
-            stroke.renderBounds.intersects(frame) && stroke.path.interpolatedPoints(by: .distance(5)).contains {
-                frame.contains($0.location.applying(stroke.transform))
-            }
-        }
+        // A picture goes below the sticky notes, and leaves what is written on them.
+        let own: (strokes: [Int], texts: [UUID]) = cards[index].color == nil ? contents(of: cards.filter { $0.color != nil }.map(\.id)) : ([], [])
+        let isCovered = drawing.strokes.enumerated().map { $1.crosses(frame) && !own.strokes.contains($0) }
         if isCovered.contains(true) {
             let strokes = Array(zip(drawing.strokes, isCovered))
             cards[index].inkBelow = PKDrawing(strokes: strokes.filter(\.1).map(\.0))
             drawing = PKDrawing(strokes: strokes.filter { !$0.1 }.map(\.0))
         }
-        let texts = formulas.filter { $0.layout.map { frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) } == true }
+        let texts = formulas.filter { text in
+            !own.texts.contains(text.id) && text.layout.map { frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) } == true
+        }
         if !texts.isEmpty {
             cards[index].textsBelow = texts
             formulas.removeAll { text in texts.contains { $0.id == text.id } }
@@ -330,6 +330,12 @@ struct Sheet {
     mutating func remove(_ ids: [UUID]) {
         ids.forEach { lift($0) }
         cards.removeAll { ids.contains($0.id) }
+    }
+}
+
+extension PKStroke {
+    func crosses(_ frame: CGRect) -> Bool {
+        renderBounds.intersects(frame) && path.interpolatedPoints(by: .distance(5)).contains { frame.contains($0.location.applying(transform)) }
     }
 }
 
@@ -519,7 +525,7 @@ final class NoteStore {
         #if DEBUG
         // Lets the UI test start with a prepared note, and without the tools that the test before it chose.
         if !Set(ProcessInfo.processInfo.environment.keys).isDisjoint(with: ["NOTE_JSON", "NOTE_PDF"]) {
-            for key in ["tools", "optionsX", "optionsY"] { UserDefaults.standard.removeObject(forKey: key) }
+            for key in ["tools", "optionsSide"] { UserDefaults.standard.removeObject(forKey: key) }
         }
         if let json = ProcessInfo.processInfo.environment["NOTE_JSON"],
            let note = try? JSONDecoder().decode(Note.self, from: Data(json.utf8)) {
