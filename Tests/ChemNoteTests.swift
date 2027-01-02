@@ -672,6 +672,27 @@ final class ChemNoteTests: XCTestCase {
         XCTAssertEqual(pdf.pdfSize?.height, pdf.pageFrames.last?.maxY)
         XCTAssertFalse(pdf.canRemoveLastPage)
         XCTAssertNotNil(pdf.thumbnail(of: 0))
+
+        // An added page gets its own paper, which goes with it. The pages of the file keep theirs.
+        XCTAssertEqual((0..<3).map { pdf.isAdded(page: $0) }, [true, false, false])
+        let frames = pdf.pageFrames
+        pdf.drawing = PKDrawing(strokes: frames.map { frame in
+            let points = [100.0, 300].map { CGPoint(x: $0, y: frame.minY + 300) }
+            return CleanShape(points: points).stroke(with: PKInkingTool(.monoline, color: .black, width: 6))
+        })
+        pdf.setPaper(.grid, color: 0x1C1C1E, page: 1)
+        XCTAssertNil(pdf.pageStyles)
+        pdf.setPaper(.grid, color: 0x1C1C1E, page: 0)
+        XCTAssertEqual(pdf.drawing.strokes.map { Color($0.ink.color).hex }, [0xFFFFFF, 0, 0])
+        XCTAssertEqual(pdf.darkAreas.count, 1)
+        pdf.arrangePages([1, 0, 2])
+        pdf.insertPage(at: 0)
+        pdf = try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(pdf))
+        XCTAssertEqual((0..<4).map { pdf.style(of: $0) }, [PageStyle(), PageStyle(), PageStyle(paper: .grid, color: 0x1C1C1E), PageStyle()])
+        XCTAssertLessThan(try pixel(of: XCTUnwrap(pdf.thumbnail(of: 2)), x: 5, y: 5)[0], 60)
+        XCTAssertGreaterThan(try pixel(of: XCTUnwrap(pdf.thumbnail(of: 0)), x: 5, y: 5)[0], 240)
+        let read = try XCTUnwrap(ReaderContent(note: pdf)?.document.page(at: 2)).thumbnail(of: CGSize(width: 350, height: 175), for: .cropBox)
+        XCTAssertLessThan(try pixel(of: read, x: 5, y: 5)[0], 60)
     }
 
     func testDeletesPagesWithWhatIsOnThem() throws {
@@ -1364,7 +1385,7 @@ final class ChemNoteTests: XCTestCase {
             pageCount: 1, paper: .grid, cards: [Card(frame: CGRect(x: 50, y: 500, width: 300, height: 200), color: 0xFAE16B)])
         let old = note
         note.setPaper(.lined, color: 0x1C1C1E)
-        XCTAssertTrue(note.isDark)
+        XCTAssertTrue(note.isDark(page: 0))
         XCTAssertEqual(colors(note), [0xFFFFFF, 0xFF0000, 0])
         XCTAssertEqual(note.formulas[0].inkColor(onDark: true), .white)
         note = try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(note))

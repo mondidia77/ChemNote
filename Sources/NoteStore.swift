@@ -359,6 +359,8 @@ struct Note: Codable, Equatable, Identifiable {
     /// The page of the PDF at each position, or nil while they are in the order of the file.
     /// Below 0 it is an empty page, as large as the page `~number` of the file.
     var pdfOrder: [Int]?
+    /// Of the empty pages that were added to a PDF, by position. Nil while all of them are white.
+    var pageStyles: [PageStyle?]?
     /// Nil outside of all folders.
     var folder: UUID?
     /// Nil in notes made before there were tapes.
@@ -373,8 +375,29 @@ struct Note: Codable, Equatable, Identifiable {
             width: notePageSize.width, height: CGFloat(pageCount) * (Paper.pageHeight + Paper.gap) - Paper.gap)
     }
 
-    /// Whether the writing lies on dark paper. The pages of a PDF have their own color.
-    var isDark: Bool { pdfSize == nil && Paper.isDark(paperColor ?? Paper.white) }
+    /// Whether an empty page was added to the PDF at this position.
+    func isAdded(page: Int) -> Bool { pdfSize != nil && pdfOrder?.indices.contains(page) == true && pdfOrder![page] < 0 }
+
+    /// The pages of a PDF have their own look.
+    func style(of page: Int) -> PageStyle {
+        guard pdfSize != nil else { return PageStyle(paper: paper ?? .plain, color: paperColor ?? Paper.white) }
+        return pageStyles.flatMap { $0.indices.contains(page) ? $0[page] : nil } ?? PageStyle()
+    }
+
+    func isDark(page: Int) -> Bool { Paper.isDark(style(of: page).color) }
+
+    /// The page with the space below it. Without a PDF all pages look the same.
+    func area(of page: Int) -> CGRect {
+        guard pdfSize != nil else { return .infinite }
+        var area = pageFrames[page]
+        area.size.height += Paper.gap
+        return area
+    }
+
+    /// Where the writing lies on dark paper.
+    var darkAreas: [CGRect] {
+        (pdfSize == nil ? 0..<1 : (pageStyles ?? []).indices).filter { isDark(page: $0) }.map { area(of: $0) }
+    }
 
     var pageFrames: [CGRect] {
         guard let pageCount else {
@@ -438,6 +461,7 @@ struct Note: Codable, Equatable, Identifiable {
         if pdfSize != nil {
             let old = pdfOrder ?? Array(frames.indices)
             pdfOrder = order.map { old[$0] }
+            if let styles = pageStyles { pageStyles = order.map { styles.indices.contains($0) ? styles[$0] : nil } }
             pdfSize = CGSize(width: notePageSize.width, height: top - Paper.gap)
         } else if pageCount != nil {
             pageCount = order.count

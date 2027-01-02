@@ -14,7 +14,7 @@ final class ReaderContent: NSObject, PDFDocumentDelegate {
     /// Nil when the PDF of the note cannot be read.
     init?(note: Note, marks: [CGRect] = [], currentMark: Int = 0) {
         guard let file = try? (note.pdfSize == nil ? note.paperPDF() : note.pdfURL),
-              let pages = PDFPages(url: file, order: note.pdfOrder), let document = PDFDocument(url: file) else { return nil }
+              let pages = PDFPages(url: file, order: note.pdfOrder, styles: note.pageStyles), let document = PDFDocument(url: file) else { return nil }
         self.document = document
         self.pages = pages
         self.note = note
@@ -75,6 +75,7 @@ final class ReaderContent: NSObject, PDFDocumentDelegate {
         let pixels = sqrt(abs(transform.a * transform.d - transform.b * transform.c))
         UIGraphicsPushContext(context)
         defer { UIGraphicsPopContext() }
+        if note.isAdded(page: position) { pages.draw(area, in: context) }
         note.drawWriting(area, in: context, inkScale: min(max(pixels, 0.2), 4000 / max(area.width, area.height)))
         context.setStrokeColor(Tape.edgeColor.cgColor)
         context.setLineWidth(1.5)

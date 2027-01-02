@@ -33,8 +33,9 @@ final class PageCanvas: PKCanvasView {
     let head = UIView()
     /// Hides the end of the page before in that place.
     private let headCover = UIView()
-    var paperColor = UIColor.white {
-        didSet { [head, headCover].forEach { $0.backgroundColor = paperColor } }
+    /// Of each page, or only one for all.
+    var paperColors = [UIColor.white] {
+        didSet { setNeedsLayout() }
     }
     /// Called once the size is known, which the place shown depends on.
     var onFirstFit: () -> Void = {}
@@ -47,10 +48,16 @@ final class PageCanvas: PKCanvasView {
     /// The page that is shown then.
     private(set) var page = 0 {
         didSet {
-            let (page, onPage) = (page, onPage)
-            // Can come while SwiftUI is updating this view.
-            if page != oldValue { DispatchQueue.main.async { onPage(page) } }
+            if page != oldValue { report(page) }
         }
+    }
+    /// The page that `onPage` was told last.
+    private var reported = 0
+    private func report(_ page: Int) {
+        let onPage = onPage
+        reported = page
+        // Can come while SwiftUI is updating this view.
+        DispatchQueue.main.async { onPage(page) }
     }
     var onPage: (Int) -> Void = { _ in }
     /// The page to show once the pages have changed.
@@ -68,6 +75,9 @@ final class PageCanvas: PKCanvasView {
             headCover.layer.zPosition = 10
             addSubview(headCover)
         }
+        let shown = flips ? page : 0
+        let color = paperColors.indices.contains(shown) ? paperColors[shown] : paperColors.first
+        [head, headCover].forEach { $0.backgroundColor = color }
         let top = flips && frames.indices.contains(page) ? frames[page].minY * zoomScale : 0
         let place = CGRect(x: 0, y: top - Self.margin, width: contentSize.width, height: Self.margin)
         if head.frame != place { head.frame = place }
@@ -79,7 +89,10 @@ final class PageCanvas: PKCanvasView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        defer { placeHead() }
+        defer {
+            placeHead()
+            if !flips, bounds.height > 0, visiblePage != reported { report(visiblePage) }
+        }
         fitWidth()
         guard bounds.size != placedSize else { return }
         placedSize = bounds.size
@@ -369,8 +382,10 @@ struct NoteCanvas: UIViewRepresentable {
     let pageCount: Int?
     let paper: Paper
     let paperColor: Int
-    /// Whether what has no color of its own is white.
-    let isDark: Bool
+    /// Of the pages added to a PDF.
+    let pageStyles: [PageStyle?]?
+    /// Where writing without a color of its own is white.
+    let darkAreas: [CGRect]
     let pdf: URL?
     let pdfOrder: [Int]?
     let frames: [CGRect]
@@ -454,7 +469,7 @@ struct NoteCanvas: UIViewRepresentable {
         var parent: NoteCanvas
         var shownTools: ToolSettings?
         private var background: PageBackground?
-        private var shownPages: (size: CGSize, paper: Paper, color: Int, order: [Int]?)?
+        private var shownPages: (size: CGSize, paper: Paper, color: Int, order: [Int]?, styles: [PageStyle?]?)?
         private var labels: [UUID: TextLabel] = [:]
         private let layer: TextLayer
         private let outline = SelectionOutline()
@@ -550,15 +565,18 @@ struct NoteCanvas: UIViewRepresentable {
         func showPages(on canvas: PageCanvas) {
             let (size, paper, color) = (parent.pageSize, parent.paper, parent.paperColor)
             let old = shownPages
-            guard old == nil || old?.size != size || old?.paper != paper || old?.color != color || old?.order != parent.pdfOrder else { return }
-            shownPages = (size, paper, color, parent.pdfOrder)
+            guard old == nil || old?.size != size || old?.paper != paper || old?.color != color || old?.order != parent.pdfOrder || old?.styles != parent.pageStyles else { return }
+            shownPages = (size, paper, color, parent.pdfOrder, parent.pageStyles)
             // What the cards cover can have another color now.
             shownCards = []
-            canvas.paperColor = parent.pdf == nil ? UIColor(Color(hex: color)) : .white
+            let styles = parent.pageStyles ?? []
+            canvas.paperColors = parent.pdf == nil ? [UIColor(Color(hex: color))] : parent.frames.indices.map {
+                styles.indices.contains($0) ? UIColor(Color(hex: styles[$0]?.color ?? Paper.white)) : .white
+            }
             pick([])
             pdfPages = nil
             let view: PageBackground
-            if let pdf = parent.pdf, let pages = PDFPages(url: pdf, order: parent.pdfOrder) {
+            if let pdf = parent.pdf, let pages = PDFPages(url: pdf, order: parent.pdfOrder, styles: parent.pageStyles) {
                 pdfPages = pages
                 drawPage = { pages.draw($0, in: $1) }
                 view = PageBackground(size: size) { pages.draw($0, in: $1) }
@@ -1144,7 +1162,7 @@ struct NoteCanvas: UIViewRepresentable {
             format.scale = canvas.traitCollection.displayScale * canvas.zoomScale
             let picture = UIGraphicsImageRenderer(bounds: area, format: format).image { context in
                 drawPage(area, context.cgContext)
-                shownCards.forEach { $0.drawOnPage(in: area, scale: format.scale, onDark: parent.isDark) }
+                shownCards.forEach { $0.drawOnPage(in: area, scale: format.scale, onDark: lies($0.frame, in: parent.darkAreas)) }
                 // Without the stroke, which is only added once it is finished.
                 canvas.drawing.ink(in: area, scale: format.scale).draw(in: area)
             }
@@ -1405,7 +1423,7 @@ struct NoteCanvas: UIViewRepresentable {
                     let format = UIGraphicsImageRendererFormat()
                     format.scale = 3
                     let view = UIImageView(image: UIGraphicsImageRenderer(bounds: area, format: format).image { _ in
-                        card.drawBelow(in: area, scale: 3, onDark: parent.isDark)
+                        card.drawBelow(in: area, scale: 3, onDark: lies(card.frame, in: parent.darkAreas))
                     })
                     view.frame = area
                     cardLayer.addSubview(view)
@@ -1826,7 +1844,10 @@ struct NoteCanvas: UIViewRepresentable {
                     let view = UIImageView(image: UIGraphicsImageRenderer(bounds: picked.area, format: format).image { _ in
                         pickedCards.forEach { $0.draw(in: $0.shown) }
                         ink.ink(in: picked.area, scale: 2).draw(in: picked.area)
-                        pickedTexts.forEach { $0.draw(onDark: parent.isDark && !liesOnCard($0.layout?.frame ?? .null, in: parent.cards)) }
+                        for text in pickedTexts {
+                            guard let place = text.layout?.frame else { continue }
+                            text.draw(onDark: lies(place, in: parent.darkAreas) && !liesOnCard(place, in: parent.cards))
+                        }
                     })
                     view.frame = picked.area
                     view.layer.zPosition = 3
@@ -2056,7 +2077,8 @@ struct NoteCanvas: UIViewRepresentable {
                 // The picture may be gone with the note it was copied from.
                 .filter { $0.photo.map { FileManager.default.fileExists(atPath: Card.photoURL($0).path) } ?? true }
             // Copied from paper of another color, perhaps.
-            let ink = parent.pdf == nil ? copied.inked(onDark: parent.isDark, except: cards) : copied
+            let isDark = lies(CGRect(origin: pastePoint, size: .zero), in: parent.darkAreas)
+            let ink = isDark || parent.pdf == nil ? copied.inked(onDark: isDark, except: cards) : copied
             let places = ink.strokes.map(\.renderBounds) + texts.compactMap { $0.layout?.frame } + cards.map(\.shown)
             let area = places.reduce(CGRect.null) { $0.union($1) }
             guard !area.isNull else { return }
@@ -2094,7 +2116,7 @@ struct NoteCanvas: UIViewRepresentable {
         }
 
         private func ink(of text: Formula, at place: CGRect) -> UIColor {
-            text.inkColor(onDark: parent.isDark && !liesOnCard(place, in: parent.cards))
+            text.inkColor(onDark: lies(place, in: parent.darkAreas) && !liesOnCard(place, in: parent.cards))
         }
 
         /// The canvas only records its own strokes for undo. Of the texts only the changed ones are given, nil removes one.

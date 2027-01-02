@@ -32,6 +32,7 @@ final class PDFPages {
     let size: CGSize
     private let url: URL
     private let order: [Int]?
+    private let styles: [PageStyle?]
     /// Only for its text. Used from the main thread, while the pages are drawn on others.
     private lazy var document = PDFDocument(url: url)
     /// The words read from the pictures of pages, by position. Used from the main thread only.
@@ -55,7 +56,7 @@ final class PDFPages {
 
     /// `order` holds the page of the file for each position, counted from 0, or a number below 0 as in `Note.pdfOrder`.
     /// Nil when the file is not a readable PDF or needs a password.
-    init?(url: URL, order: [Int]? = nil) {
+    init?(url: URL, order: [Int]? = nil, styles: [PageStyle?]? = nil) {
         guard let document = CGPDFDocument(url as CFURL), document.isUnlocked,
               document.numberOfPages > 0 else { return nil }
         var pages: [(page: CGPDFPage?, size: CGSize, frame: CGRect)] = []
@@ -72,6 +73,7 @@ final class PDFPages {
         self.pages = pages
         self.url = url
         self.order = order
+        self.styles = styles ?? []
         size = CGSize(width: notePageSize.width, height: top - Paper.gap)
     }
 
@@ -234,13 +236,19 @@ final class PDFPages {
     }
 
     func draw(_ rect: CGRect, in context: CGContext) {
-        for (page, size, frame) in pages where frame.intersects(rect) {
+        for (position, (page, size, frame)) in pages.enumerated() where frame.intersects(rect) {
             context.saveGState()
             context.clip(to: frame)
             context.setFillColor(UIColor.white.cgColor)
             context.fill(frame)
             defer { context.restoreGState() }
-            guard let page else { continue }
+            guard let page else {
+                let style = styles.indices.contains(position) ? styles[position] ?? PageStyle() : PageStyle()
+                context.translateBy(x: 0, y: frame.minY)
+                style.paper.draw(
+                    frame.intersection(rect).offsetBy(dx: 0, dy: -frame.minY), in: context, size: frame.size, pageCount: 1, color: style.color)
+                continue
+            }
             // PDF coordinates start at the bottom left.
             context.translateBy(x: 0, y: frame.maxY)
             context.scaleBy(x: frame.width / size.width, y: -frame.height / size.height)

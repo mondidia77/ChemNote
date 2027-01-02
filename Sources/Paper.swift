@@ -1,5 +1,16 @@
 import UIKit
 
+/// How an empty page looks.
+struct PageStyle: Codable, Equatable {
+    var paper = Paper.plain
+    var color = Paper.white
+}
+
+/// Whether something lies in one of these parts of a note.
+func lies(_ place: CGRect, in areas: [CGRect]) -> Bool {
+    areas.contains { $0.minY <= place.midY && place.midY < $0.maxY }
+}
+
 /// What is printed on the pages of a note.
 enum Paper: String, Codable, CaseIterable {
     case plain, lined, narrow, grid, graph, dotted, hexagon, isometric, cornell, checklist, planner, manuscript, music

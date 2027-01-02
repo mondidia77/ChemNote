@@ -28,6 +28,8 @@ struct NoteEditor: View {
     @State private var showingSettings = false
     @State private var showingPages = false
     @State private var showingPaper = false
+    /// The page whose paper is chosen.
+    @State private var paperPage = 0
     @State private var error: String?
     @State private var finding: Bool
     @State private var words: String
@@ -36,7 +38,7 @@ struct NoteEditor: View {
     @State private var isReadingPDF = false
     /// The page shown by the reader, counted from 0, and the number of pages.
     @State private var page: (index: Int, count: Int)?
-    /// The page shown by the canvas while pages are turned.
+    /// The page shown by the canvas.
     @State private var canvasPage = 0
     @State private var outlineEntries: [OutlineEntry] = []
     @State private var showingOutline = false
@@ -57,7 +59,7 @@ struct NoteEditor: View {
             tools.pen = tools.pen
         }
         if let kind = ref.kind { tools.kind = kind }
-        tools.onDark = note.wrappedValue.isDark
+        tools.onDark = note.wrappedValue.isDark(page: 0)
         _tools = State(initialValue: tools)
     }
 
@@ -104,10 +106,14 @@ struct NoteEditor: View {
         return flipsPages ? (index: canvasPage, count: note.pageFrames.count) : nil
     }
 
+    private var currentPage: Int { isReading ? page?.index ?? 0 : canvasPage }
+
+    private var paperTitle: String { note.pdfSize == nil ? "용지와 배경색" : "이 페이지의 용지와 배경색" }
+
     private var canvas: some View {
         NoteCanvas(
             drawing: $note.drawing, formulas: $note.formulas, tapes: $note.tapes, cards: $note.cards, selected: $selected,
-            pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain, paperColor: note.paperColor ?? Paper.white, isDark: note.isDark,
+            pageSize: note.size, pageCount: note.pageCount, paper: note.paper ?? .plain, paperColor: note.paperColor ?? Paper.white, pageStyles: note.pageStyles, darkAreas: note.darkAreas,
             pdf: note.pdfSize == nil ? nil : note.pdfURL, pdfOrder: note.pdfOrder,
             frames: note.pageFrames, flips: flipsPages, onPage: { canvasPage = $0 }, onAddPage: addOuterPage,
             marks: found, currentMark: currentFound, isReadingPDF: $isReadingPDF, onFailure: { error = $0 },
@@ -146,11 +152,11 @@ struct NoteEditor: View {
             PagesView(note: note, onArrange: { order in updatePage { $0.arrangePages(order) } }, onOpen: showPage)
         }
         .sheet(isPresented: $showingPaper) {
-            let (paper, color) = (note.paper ?? .plain, note.paperColor ?? Paper.white)
-            PaperPicker(title: "용지와 배경색", paper: paper, color: color) { new in
-                updatePage { $0.setPaper(paper, color: new) }
+            let style = note.style(of: paperPage)
+            PaperPicker(title: paperTitle, paper: style.paper, color: style.color) { new in
+                updatePage { $0.setPaper(style.paper, color: new, page: paperPage) }
             } onPick: { new in
-                updatePage { $0.setPaper(new, color: color) }
+                updatePage { $0.setPaper(new, color: style.color, page: paperPage) }
                 showingPaper = false
             }
         }
@@ -188,7 +194,7 @@ struct NoteEditor: View {
             if new.kind == .eraser, old.kind != .eraser { toolBeforeEraser = old.kind }
             new.save()
         }
-        .onChange(of: note.isDark) { tools.onDark = note.isDark }
+        .onChange(of: note.isDark(page: canvasPage)) { tools.onDark = note.isDark(page: canvasPage) }
         .onPencilDoubleTap { _ in
             guard doubleTapAction != .ignore else { return }
             tools.kind = tools.kind == .eraser ? toolBeforeEraser : .eraser
@@ -219,7 +225,7 @@ struct NoteEditor: View {
         if let addOuterPage {
             Menu {
                 Button("이 페이지 뒤에 빈 페이지 추가", systemImage: "plus.rectangle.on.rectangle") {
-                    addPage(at: ((isReading ? page?.index : ref.view?.visiblePage) ?? 0) + 1)
+                    addPage(at: currentPage + 1)
                 }
                 Button("맨 끝에 빈 페이지 추가", systemImage: "plus") { addOuterPage(false) }
                 Button("빈 마지막 페이지 삭제", systemImage: "minus") { updatePage { $0.removeLastPage() } }
@@ -241,9 +247,12 @@ struct NoteEditor: View {
                     Label("좌우로 넘기기", systemImage: "arrow.left.and.right").tag(true)
                 }
             }
-            if note.pdfSize == nil {
-                Button("용지와 배경색", systemImage: "doc.text.image") { showingPaper = true }
+            Button(paperTitle, systemImage: "doc.text.image") {
+                paperPage = currentPage
+                showingPaper = true
             }
+            // The pages of the file stay as they are.
+            .disabled(note.pdfSize != nil && !note.isAdded(page: currentPage))
             Section("확대/축소") {
                 Button("확대", systemImage: "plus.magnifyingglass") { zoom { $0.zoomScale * 1.5 } }
                 Button("축소", systemImage: "minus.magnifyingglass") { zoom { $0.zoomScale / 1.5 } }

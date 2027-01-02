@@ -755,6 +755,21 @@ final class TouchTests: XCTestCase {
         app.buttons["페이지 추가"].firstMatch.tap()
         app.buttons["이 페이지 뒤에 빈 페이지 추가"].firstMatch.tap()
         expect("2 / 5")
+        app.buttons["더 보기"].firstMatch.tap()
+        let paper = app.buttons["이 페이지의 용지와 배경색"].firstMatch
+        XCTAssertTrue(paper.waitForExistence(timeout: 5))
+        paper.tap()
+        XCTAssertTrue(app.buttons["검은색"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["검은색"].firstMatch.tap()
+        app.buttons["모눈"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["검은색"].firstMatch.waitForNonExistence(timeout: 5))
+        expect("2 / 5")
+        shoot("w6 black page in the PDF")
+        app.buttons["펜"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["하양"].firstMatch.waitForExistence(timeout: 5))
+        shoot("w7 writing on it")
+        app.buttons["읽기"].firstMatch.tap()
+        expect("2 / 5")
 
         app.buttons["페이지 목차"].firstMatch.tap()
         let first = app.buttons["1페이지"].firstMatch
