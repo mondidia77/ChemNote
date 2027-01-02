@@ -724,7 +724,8 @@ struct NoteCanvas: UIViewRepresentable {
                 let writes = writesOnPicked(at: point)
                 if !writes, area.contains(point) || isOnPickedHandle(point) { return true }
                 if isTouch { DispatchQueue.main.async { if self.isWriting { self.pick([]) } } }
-                if writes { return false }
+                // While its menu is open, a touch outside this layer would only close the menu and not drag the note.
+                if writes { return menuIsOpen }
             }
             // The touch that closes the menu must not draw either.
             return menuIsOpen || isTyping || isPicking
@@ -765,7 +766,7 @@ struct NoteCanvas: UIViewRepresentable {
             return grabbed != nil
         }
 
-        /// A note that was picked while writing only keeps its handle, so the Pencil can write on it at once.
+        /// A note that was picked while writing only keeps its handle, so the Pencil writes on it instead of dragging it.
         private func writesOnPicked(at point: CGPoint) -> Bool {
             guard isWriting, let picked, !picked.cards.isEmpty else { return false }
             return picked.area.contains(point) && !isOnPickedHandle(point)
